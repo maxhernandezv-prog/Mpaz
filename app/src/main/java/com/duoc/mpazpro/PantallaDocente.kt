@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.duoc.mpazpro.data.Asignatura
 import com.duoc.mpazpro.data.ConfiguracionDocente
 import com.duoc.mpazpro.data.MpazDatabase
 import com.duoc.mpazpro.data.RevisionUtp
@@ -90,8 +91,20 @@ fun PantallaDocente(
     var guardando by remember { mutableStateOf(false) }
     var aviso by remember { mutableStateOf("") }
 
-    // Estados para crear unidad propuesta por el docente (va a revisión UTP)
+    // Lista unificada de nombres de asignaturas disponibles para crear unidades
+    val nombresAsignaturasDisponibles = remember(asignaturas, asignaturasGuardadas) {
+        val setNombres = linkedSetOf<String>()
+        asignaturasGuardadas.forEach { setNombres.add(it.nombre) }
+        asignaturas.forEach { setNombres.add(it.nombre) }
+        if (setNombres.isEmpty()) {
+            setNombres.add("General")
+        }
+        setNombres.toList()
+    }
+
+    // Estados para el formulario de creación de unidad (siempre disponible)
     var mostrarFormularioUnidad by remember { mutableStateOf(false) }
+    var nombreAsignaturaDestino by remember { mutableStateOf("") }
     var tituloNuevaUnidad by remember { mutableStateOf("") }
     var descripcionNuevaUnidad by remember { mutableStateOf("") }
     var contenidoNuevaUnidad by remember { mutableStateOf("") }
@@ -199,9 +212,26 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Publica el material autorizado por UTP, configura actividades o crea nuevas unidades para revisión.",
+            text = "Crea nuevas unidades para revisión UTP, configura actividades y publica el material autorizado.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        // Botón principal SIEMPRE VISIBLE para que el docente cree unidades
+        Button(
+            onClick = {
+                val asigActiva = asignaturasGuardadas.firstOrNull {
+                    it.idAsignatura == idAsignaturaSeleccionada
+                }?.nombre
+                nombreAsignaturaDestino = asigActiva ?: nombresAsignaturasDisponibles.first()
+                tituloNuevaUnidad = ""
+                descripcionNuevaUnidad = ""
+                contenidoNuevaUnidad = ""
+                mostrarFormularioUnidad = true
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("＋ Crear nueva unidad (enviar a revisión UTP)")
+        }
 
         if (cargando) {
             CircularProgressIndicator()
@@ -378,23 +408,23 @@ fun PantallaDocente(
         Spacer(Modifier.height(8.dp))
 
         // =========================================================
-        // SECCIÓN 2: GESTIÓN DE ASIGNATURAS Y UNIDADES (BASE DE DATOS)
+        // SECCIÓN 2: ASIGNATURAS Y UNIDADES CREADAS (BASE DE DATOS)
         // =========================================================
         Text(
-            text = "Asignaturas y unidades creadas",
+            text = "Unidades creadas y en revisión",
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
 
         Text(
-            text = "Crea nuevas unidades (quedarán pendientes de autorización UTP) o publica las ya autorizadas.",
+            text = "Selecciona una asignatura para revisar el estado de sus unidades o publicar las ya autorizadas por UTP.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         if (asignaturasGuardadas.isEmpty()) {
             Text(
-                text = "Todavía no hay asignaturas registradas. Pide a UTP crear una asignatura base.",
+                text = "Aún no hay unidades creadas. Usa el botón '＋ Crear nueva unidad' de arriba para enviar la primera a UTP.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
@@ -428,24 +458,6 @@ fun PantallaDocente(
             if (asignaturaSeleccionada.descripcion.isNotBlank()) {
                 Text(asignaturaSeleccionada.descripcion)
             }
-
-            Button(
-                onClick = {
-                    tituloNuevaUnidad = ""
-                    descripcionNuevaUnidad = ""
-                    contenidoNuevaUnidad = ""
-                    mostrarFormularioUnidad = true
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("＋ Crear unidad (enviar a revisión UTP)")
-            }
-
-            Text(
-                text = "Unidades de ${asignaturaSeleccionada.nombre}",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
 
             if (unidadesGuardadas.isEmpty()) {
                 Text(
@@ -512,7 +524,6 @@ fun PantallaDocente(
                             Text(unidad.contenido)
                         }
 
-                        // Acción de publicación condicionada a la autorización de UTP
                         if (!estaAutorizada) {
                             Text(
                                 text = "Pendiente de autorización por UTP para poder publicarse.",
@@ -643,24 +654,33 @@ fun PantallaDocente(
         }
     }
 
-// Diálogo para que el docente cree una nueva unidad (queda En revisión para UTP)
-    val asignaturaParaDialogo = asignaturasGuardadas.firstOrNull {
-        it.idAsignatura == idAsignaturaSeleccionada
-    }
-
-    if (mostrarFormularioUnidad && asignaturaParaDialogo != null) {
-        val asigActual = asignaturaParaDialogo
-
+    // Diálogo para que el docente cree una unidad en cualquier materia (queda En revisión para UTP)
+    if (mostrarFormularioUnidad) {
         AlertDialog(
             onDismissRequest = { mostrarFormularioUnidad = false },
-            title = { Text("Proponer unidad en ${asigActual.nombre}") },
+            title = { Text("Nueva unidad para revisión UTP") },
             text = {
                 Column(
                     modifier = Modifier
-                        .height(340.dp)
+                        .height(380.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Text(
+                        text = "1. Selecciona la asignatura:",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+
+                    nombresAsignaturasDisponibles.forEach { nombreOpcion ->
+                        FilterChip(
+                            selected = nombreAsignaturaDestino == nombreOpcion,
+                            onClick = { nombreAsignaturaDestino = nombreOpcion },
+                            label = { Text(nombreOpcion) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     OutlinedTextField(
                         value = tituloNuevaUnidad,
                         onValueChange = { tituloNuevaUnidad = it },
@@ -690,17 +710,38 @@ fun PantallaDocente(
             },
             confirmButton = {
                 TextButton(
-                    enabled = tituloNuevaUnidad.isNotBlank() && !guardando,
+                    enabled = tituloNuevaUnidad.isNotBlank() && nombreAsignaturaDestino.isNotBlank() && !guardando,
                     onClick = {
                         val tituloLimpio = tituloNuevaUnidad.trim()
-                        val clave = "${asigActual.nombre}::$tituloLimpio"
+                        val asigNombreLimpio = nombreAsignaturaDestino.trim()
+                        val clave = "$asigNombreLimpio::$tituloLimpio"
                         val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
 
                         scope.launch {
                             guardando = true
                             try {
+                                val idAsigFinal = withContext(Dispatchers.IO) {
+                                    val existente = asignaturasGuardadas.firstOrNull {
+                                        it.nombre.equals(asigNombreLimpio, ignoreCase = true)
+                                    }
+                                    if (existente != null) {
+                                        existente.idAsignatura
+                                    } else {
+                                        val descBase = asignaturas.firstOrNull {
+                                            it.nombre.equals(asigNombreLimpio, ignoreCase = true)
+                                        }?.descripcion ?: "Asignatura educativa"
+                                        asignaturaDao.insertar(
+                                            Asignatura(
+                                                nombre = asigNombreLimpio,
+                                                descripcion = descBase,
+                                                publicada = false
+                                            )
+                                        )
+                                    }
+                                }
+
                                 val nuevaUnidad = Unidad(
-                                    idAsignatura = asigActual.idAsignatura,
+                                    idAsignatura = idAsigFinal,
                                     titulo = tituloLimpio,
                                     descripcion = descripcionNuevaUnidad.trim(),
                                     contenido = contenidoNuevaUnidad.trim(),
@@ -708,7 +749,7 @@ fun PantallaDocente(
                                 )
                                 val nuevaRevision = RevisionUtp(
                                     clave = clave,
-                                    asignatura = asigActual.nombre,
+                                    asignatura = asigNombreLimpio,
                                     unidadTitulo = tituloLimpio,
                                     estado = "En revisión",
                                     historial = "$fecha — Unidad creada por docente y enviada a revisión UTP"
@@ -719,8 +760,9 @@ fun PantallaDocente(
                                     revisionDao.guardar(nuevaRevision)
                                 }
 
+                                idAsignaturaSeleccionada = idAsigFinal
                                 revisionesUtp[clave] = nuevaRevision
-                                aviso = "Unidad enviada a UTP para su autorización."
+                                aviso = "Unidad '$tituloLimpio' enviada a UTP para su autorización."
                                 mostrarFormularioUnidad = false
                             } catch (_: Exception) {
                                 aviso = "No se pudo crear la unidad."

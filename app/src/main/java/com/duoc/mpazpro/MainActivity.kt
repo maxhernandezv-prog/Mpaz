@@ -19,6 +19,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
 import com.duoc.mpazpro.data.MpazDatabase
 import com.duoc.mpazpro.data.Usuario
 import com.duoc.mpazpro.data.UsuarioRepository
@@ -27,6 +31,28 @@ import com.duoc.mpazpro.ui.theme.MpazProTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// -----------------------------------------------------
+// RUTAS CENTRALIZADAS DE NAVEGACIÓN SEGURA
+// -----------------------------------------------------
+object RutasMpaz {
+    const val INICIO = "inicio"
+    const val LOGIN = "login"
+    const val REGISTRO = "registro"
+    const val PANEL_ESTUDIANTE = "panel_estudiante"
+    const val PANEL_DOCENTE = "panel_docente"
+    const val PANEL_UTP = "panel_utp"
+
+    fun rutaSegunRol(rol: String): String {
+        val normalizado = rol.trim().uppercase()
+        return when {
+            normalizado.contains("ESTUDIANTE") -> PANEL_ESTUDIANTE
+            normalizado.contains("DOCENTE") -> PANEL_DOCENTE
+            normalizado.contains("UTP") || normalizado.contains("ADMINISTRADOR") -> PANEL_UTP
+            else -> INICIO
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +63,7 @@ class MainActivity : ComponentActivity() {
             MpazProTheme {
                 val context = LocalContext.current
                 val scope = rememberCoroutineScope()
+                val navController = rememberNavController()
 
                 val repository = remember {
                     UsuarioRepository(
@@ -44,124 +71,180 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                var pantalla by remember { mutableStateOf("inicio") }
                 var usuarioActual by remember { mutableStateOf<Usuario?>(null) }
                 var mensaje by remember { mutableStateOf("") }
                 var cargando by remember { mutableStateOf(false) }
+
+                fun cerrarSesionSegura() {
+                    usuarioActual = null
+                    mensaje = ""
+                    navController.navigate(RutasMpaz.INICIO) {
+                        popUpTo(0) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                }
 
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    when (pantalla) {
-                        "inicio" -> PantallaInicio(
-                            onIniciarSesion = {
-                                mensaje = ""
-                                pantalla = "login"
-                            },
-                            onRegistrarse = {
-                                mensaje = ""
-                                pantalla = "registro"
-                            }
-                        )
+                    NavHost(
+                        navController = navController,
+                        startDestination = RutasMpaz.INICIO
+                    ) {
+                        composable(RutasMpaz.INICIO) {
+                            PantallaInicio(
+                                onIniciarSesion = {
+                                    mensaje = ""
+                                    navController.navigate(RutasMpaz.LOGIN) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onRegistrarse = {
+                                    mensaje = ""
+                                    navController.navigate(RutasMpaz.REGISTRO) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        }
 
-                        "login" -> PantallaLogin(
-                            mensaje = mensaje,
-                            cargando = cargando,
-                            onVolver = {
-                                mensaje = ""
-                                pantalla = "inicio"
-                            },
-                            onCrearCuenta = {
-                                mensaje = ""
-                                pantalla = "registro"
-                            },
-                            onIngresar = { correo, contrasena ->
-                                if (!cargando) {
-                                    scope.launch {
-                                        cargando = true
-                                        mensaje = ""
+                        composable(RutasMpaz.LOGIN) {
+                            PantallaLogin(
+                                mensaje = mensaje,
+                                cargando = cargando,
+                                onVolver = {
+                                    mensaje = ""
+                                    navController.popBackStack()
+                                },
+                                onCrearCuenta = {
+                                    mensaje = ""
+                                    navController.navigate(RutasMpaz.REGISTRO) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onIngresar = { correo, contrasena ->
+                                    if (!cargando) {
+                                        scope.launch {
+                                            cargando = true
+                                            mensaje = ""
 
-                                        try {
-                                            val resultado = withContext(Dispatchers.IO) {
-                                                repository.iniciarSesion(
-                                                    correo.trim(),
-                                                    contrasena
-                                                )
+                                            try {
+                                                val resultado = withContext(Dispatchers.IO) {
+                                                    repository.iniciarSesion(
+                                                        correo.trim(),
+                                                        contrasena
+                                                    )
+                                                }
+
+                                                mensaje = resultado.mensaje
+
+                                                if (resultado.exito && resultado.usuario != null) {
+                                                    val usuario = resultado.usuario
+                                                    usuarioActual = usuario
+                                                    val destino = RutasMpaz.rutaSegunRol(usuario.rol)
+
+                                                    navController.navigate(destino) {
+                                                        popUpTo(0) { inclusive = true }
+                                                        launchSingleTop = true
+                                                    }
+                                                }
+                                            } catch (e: Exception) {
+                                                mensaje = "No se pudo iniciar sesión. Inténtalo nuevamente."
+                                            } finally {
+                                                cargando = false
                                             }
-
-                                            mensaje = resultado.mensaje
-
-                                            if (
-                                                resultado.exito &&
-                                                resultado.usuario != null
-                                            ) {
-                                                usuarioActual = resultado.usuario
-                                                pantalla = "panel"
-                                            }
-                                        } catch (e: Exception) {
-                                            mensaje = "No se pudo iniciar sesión. Inténtalo nuevamente."
-                                        } finally {
-                                            cargando = false
                                         }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
 
-                        "registro" -> PantallaRegistro(
-                            mensaje = mensaje,
-                            cargando = cargando,
-                            onVolver = {
-                                mensaje = ""
-                                pantalla = "inicio"
-                            },
-                            onIniciarSesion = {
-                                mensaje = ""
-                                pantalla = "login"
-                            },
-                            onRegistrar = { nombre, correo, contrasena, rol ->
-                                if (!cargando) {
-                                    scope.launch {
-                                        cargando = true
-                                        mensaje = ""
+                        composable(RutasMpaz.REGISTRO) {
+                            PantallaRegistro(
+                                mensaje = mensaje,
+                                cargando = cargando,
+                                onVolver = {
+                                    mensaje = ""
+                                    navController.popBackStack()
+                                },
+                                onIniciarSesion = {
+                                    mensaje = ""
+                                    navController.navigate(RutasMpaz.LOGIN) {
+                                        popUpTo(RutasMpaz.INICIO)
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onRegistrar = { nombre, correo, contrasena, rol ->
+                                    if (!cargando) {
+                                        scope.launch {
+                                            cargando = true
+                                            mensaje = ""
 
-                                        try {
-                                            val resultado = withContext(Dispatchers.IO) {
-                                                repository.registrar(
-                                                    nombre.trim(),
-                                                    correo.trim(),
-                                                    contrasena,
-                                                    rol
-                                                )
+                                            try {
+                                                val resultado = withContext(Dispatchers.IO) {
+                                                    repository.registrar(
+                                                        nombre.trim(),
+                                                        correo.trim(),
+                                                        contrasena,
+                                                        rol
+                                                    )
+                                                }
+
+                                                mensaje = resultado.mensaje
+
+                                                if (resultado.exito) {
+                                                    navController.navigate(RutasMpaz.LOGIN) {
+                                                        popUpTo(RutasMpaz.INICIO)
+                                                        launchSingleTop = true
+                                                    }
+                                                }
+                                            } catch (e: Exception) {
+                                                mensaje = "No se pudo crear la cuenta. Inténtalo nuevamente."
+                                            } finally {
+                                                cargando = false
                                             }
-
-                                            mensaje = resultado.mensaje
-
-                                            if (resultado.exito) {
-                                                pantalla = "login"
-                                            }
-                                        } catch (e: Exception) {
-                                            mensaje = "No se pudo crear la cuenta. Inténtalo nuevamente."
-                                        } finally {
-                                            cargando = false
                                         }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
 
-                        "panel" -> {
-                            val usuario = usuarioActual
-
-                            if (usuario != null) {
+                        composable(RutasMpaz.PANEL_ESTUDIANTE) {
+                            GuardiaRutaSegura(
+                                usuario = usuarioActual,
+                                rolRequerido = "ESTUDIANTE",
+                                navController = navController
+                            ) { usuarioValidado ->
                                 PantallaPanel(
-                                    usuario = usuario,
-                                    onCerrarSesion = {
-                                        usuarioActual = null
-                                        mensaje = ""
-                                        pantalla = "inicio"
-                                    }
+                                    usuario = usuarioValidado,
+                                    onCerrarSesion = { cerrarSesionSegura() }
+                                )
+                            }
+                        }
+
+                        composable(RutasMpaz.PANEL_DOCENTE) {
+                            GuardiaRutaSegura(
+                                usuario = usuarioActual,
+                                rolRequerido = "DOCENTE",
+                                navController = navController
+                            ) { usuarioValidado ->
+                                PantallaPanel(
+                                    usuario = usuarioValidado,
+                                    onCerrarSesion = { cerrarSesionSegura() }
+                                )
+                            }
+                        }
+
+                        composable(RutasMpaz.PANEL_UTP) {
+                            GuardiaRutaSegura(
+                                usuario = usuarioActual,
+                                rolRequerido = "UTP",
+                                navController = navController
+                            ) { usuarioValidado ->
+                                PantallaPanel(
+                                    usuario = usuarioValidado,
+                                    onCerrarSesion = { cerrarSesionSegura() }
                                 )
                             }
                         }
@@ -169,6 +252,44 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+// -----------------------------------------------------
+// GUARDIA DE SEGURIDAD DE RUTAS POR AUTENTICACIÓN Y ROL
+// -----------------------------------------------------
+@Composable
+fun GuardiaRutaSegura(
+    usuario: Usuario?,
+    rolRequerido: String,
+    navController: NavHostController,
+    contenidoAutorizado: @Composable (Usuario) -> Unit
+) {
+    val autorizado = remember(usuario, rolRequerido) {
+        if (usuario == null) {
+            false
+        } else {
+            val rolUser = usuario.rol.trim().uppercase()
+            when (rolRequerido) {
+                "ESTUDIANTE" -> rolUser.contains("ESTUDIANTE")
+                "DOCENTE" -> rolUser.contains("DOCENTE")
+                "UTP" -> rolUser.contains("UTP") || rolUser.contains("ADMINISTRADOR")
+                else -> false
+            }
+        }
+    }
+
+    LaunchedEffect(autorizado) {
+        if (!autorizado) {
+            navController.navigate(RutasMpaz.INICIO) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    if (autorizado && usuario != null) {
+        contenidoAutorizado(usuario)
     }
 }
 
