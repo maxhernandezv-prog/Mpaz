@@ -1,5 +1,8 @@
 package com.duoc.mpazpro.ui.screens
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,6 +16,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
@@ -43,8 +49,116 @@ import com.duoc.mpazpro.data.RevisionUtp
 import com.duoc.mpazpro.data.Unidad
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
-// Modelo visual amigable por asignatura para niños
+// -------------------------------------------------------------------
+// ALMACENAMIENTO LOCAL OFFLINE Y DETECCIÓN DE CONEXIÓN
+// -------------------------------------------------------------------
+private object AlmacenOfflineEstudiante {
+    private const val PREFS_NAME = "mpaz_offline_recursos"
+    private const val KEY_DESCARGAS = "unidades_descargadas_json"
+    private const val KEY_COMPLETADAS = "unidades_completadas_set"
+
+    fun hayConexionInternet(context: Context): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val red = cm.activeNetwork ?: return false
+        val capacidades = cm.getNetworkCapabilities(red) ?: return false
+        return capacidades.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun guardarUnidadOffline(context: Context, asignatura: String, unidad: UnidadEducativa) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DESCARGAS, "{}") ?: "{}"
+        val root = JSONObject(raw)
+
+        val clave = "$asignatura::${unidad.titulo}"
+        val objUnidad = JSONObject().apply {
+            put("asignatura", asignatura)
+            put("titulo", unidad.titulo)
+            put("descripcion", unidad.descripcion)
+            put("contenido", unidad.contenido)
+
+            val arrPreguntas = JSONArray()
+            unidad.preguntas.forEach { p ->
+                val objP = JSONObject().apply {
+                    put("enunciado", p.enunciado)
+                    put("indiceCorrecto", p.indiceCorrecto)
+                    put("explicacion", p.explicacion)
+                    val arrOp = JSONArray()
+                    p.opciones.forEach { arrOp.put(it) }
+                    put("opciones", arrOp)
+                }
+                arrPreguntas.put(objP)
+            }
+            put("preguntas", arrPreguntas)
+        }
+
+        root.put(clave, objUnidad)
+        prefs.edit().putString(KEY_DESCARGAS, root.toString()).apply()
+    }
+
+    fun obtenerTodasDescargadas(context: Context): Map<String, Pair<String, UnidadEducativa>> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DESCARGAS, "{}") ?: "{}"
+        val root = JSONObject(raw)
+        val resultado = linkedMapOf<String, Pair<String, UnidadEducativa>>()
+
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val clave = keys.next()
+            val obj = root.optJSONObject(clave) ?: continue
+            val asignatura = obj.optString("asignatura")
+            val titulo = obj.optString("titulo")
+            val descripcion = obj.optString("descripcion")
+            val contenido = obj.optString("contenido")
+
+            val preguntas = mutableListOf<PreguntaEducativa>()
+            val arrP = obj.optJSONArray("preguntas") ?: JSONArray()
+            for (i in 0 until arrP.length()) {
+                val pObj = arrP.optJSONObject(i) ?: continue
+                val opciones = mutableListOf<String>()
+                val arrOp = pObj.optJSONArray("opciones") ?: JSONArray()
+                for (j in 0 until arrOp.length()) {
+                    opciones.add(arrOp.optString(j))
+                }
+                preguntas.add(
+                    PreguntaEducativa(
+                        enunciado = pObj.optString("enunciado"),
+                        opciones = opciones,
+                        indiceCorrecto = pObj.optInt("indiceCorrecto", 0),
+                        explicacion = pObj.optString("explicacion")
+                    )
+                )
+            }
+
+            resultado[clave] = asignatura to UnidadEducativa(
+                titulo = titulo,
+                descripcion = descripcion,
+                contenido = contenido,
+                preguntas = preguntas
+            )
+        }
+        return resultado
+    }
+
+    fun marcarUnidadCompletada(context: Context, claveUnidad: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val actuales = prefs.getStringSet(KEY_COMPLETADAS, emptySet())?.toMutableSet() ?: mutableSetOf()
+        actuales.add(claveUnidad)
+        prefs.edit().putStringSet(KEY_COMPLETADAS, actuales).apply()
+    }
+
+    fun obtenerClavesCompletadas(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getStringSet(KEY_COMPLETADAS, emptySet()) ?: emptySet()
+    }
+}
+
+// -------------------------------------------------------------------
+// ESTILOS INFANTILES POR ASIGNATURA
+// -------------------------------------------------------------------
 private data class EstiloAsignaturaInfantil(
     val colorPrincipal: Color,
     val colorFondoSuave: Color,
@@ -56,31 +170,31 @@ private fun obtenerEstiloAsignatura(nombre: String): EstiloAsignaturaInfantil {
     val n = nombre.lowercase()
     return when {
         n.contains("lenguaje") || n.contains("lectura") || n.contains("comunic") -> EstiloAsignaturaInfantil(
-            colorPrincipal = Color(0xFFFF7043), // Naranja cálido
+            colorPrincipal = Color(0xFFFF7043),
             colorFondoSuave = Color(0xFFFFF3E0),
             icono = Icons.AutoMirrored.Filled.MenuBook,
             insignia = "📖 Cuentos y Letras"
         )
         n.contains("matem") || n.contains("númer") || n.contains("calcul") -> EstiloAsignaturaInfantil(
-            colorPrincipal = Color(0xFF29B6F6), // Azul cielo
+            colorPrincipal = Color(0xFF29B6F6),
             colorFondoSuave = Color(0xFFE1F5FE),
             icono = Icons.Filled.Calculate,
             insignia = "🔢 Números y Juegos"
         )
         n.contains("ciencia") || n.contains("natural") || n.contains("biolog") -> EstiloAsignaturaInfantil(
-            colorPrincipal = Color(0xFF66BB6A), // Verde naturaleza
+            colorPrincipal = Color(0xFF66BB6A),
             colorFondoSuave = Color(0xFFE8F5E9),
             icono = Icons.Filled.Eco,
             insignia = "🌱 Naturaleza Viva"
         )
         n.contains("historia") || n.contains("sociedad") || n.contains("geograf") -> EstiloAsignaturaInfantil(
-            colorPrincipal = Color(0xFFAB47BC), // Morado explorador
+            colorPrincipal = Color(0xFFAB47BC),
             colorFondoSuave = Color(0xFFF3E5F5),
             icono = Icons.Filled.Public,
             insignia = "🌍 Viaje en el Tiempo"
         )
         else -> EstiloAsignaturaInfantil(
-            colorPrincipal = Color(0xFFFFCA28), // Amarillo estrella
+            colorPrincipal = Color(0xFFFFCA28),
             colorFondoSuave = Color(0xFFFFFDE7),
             icono = Icons.Filled.School,
             insignia = "⭐ Aventura Nueva"
@@ -98,16 +212,27 @@ fun PantallaActividadEstudiante(
     val asignaturaDao = remember(db) { db.asignaturaDao() }
     val unidadDao = remember(db) { db.unidadDao() }
 
-    // Observamos asignaturas creadas en Base de Datos en tiempo real
     val asignaturasDb by asignaturaDao.obtenerTodas().collectAsState(initial = emptyList())
     val unidadesPorAsignaturaDb = remember { mutableStateMapOf<Long, List<Unidad>>() }
     val revisionesUtp = remember { mutableStateMapOf<String, RevisionUtp>() }
 
+    // Estados reactivos para progreso y descargas offline
+    var clavesDescargadas by remember {
+        mutableStateOf(AlmacenOfflineEstudiante.obtenerTodasDescargadas(context))
+    }
+    var clavesCompletadas by remember {
+        mutableStateOf(AlmacenOfflineEstudiante.obtenerClavesCompletadas(context))
+    }
+    var sinConexion by remember {
+        mutableStateOf(!AlmacenOfflineEstudiante.hayConexionInternet(context))
+    }
+    var mensajeDescarga by remember { mutableStateOf("") }
+
     var unidadSeleccionada by remember { mutableStateOf<Pair<String, UnidadEducativa>?>(null) }
     var cargando by remember { mutableStateOf(true) }
 
-    // Cargar revisiones publicadas y unidades creadas en BD
     LaunchedEffect(revisionDao, asignaturasDb) {
+        sinConexion = !AlmacenOfflineEstudiante.hayConexionInternet(context)
         try {
             withContext(Dispatchers.IO) {
                 revisionDao.obtenerTodas().forEach { revision ->
@@ -120,7 +245,6 @@ fun PantallaActividadEstudiante(
         }
     }
 
-    // Suscribirse a las unidades de cada asignatura creada en BD
     asignaturasDb.forEach { asigDb ->
         val listaUnidades by unidadDao
             .obtenerPorAsignatura(asigDb.idAsignatura)
@@ -128,72 +252,86 @@ fun PantallaActividadEstudiante(
         unidadesPorAsignaturaDb[asigDb.idAsignatura] = listaUnidades
     }
 
-    // Si el niño seleccionó una unidad, mostramos la actividad
     val actual = unidadSeleccionada
     if (actual != null) {
         VistaDetalleActividadInfantil(
             nombreAsignatura = actual.first,
             unidad = actual.second,
+            onActividadCompletada = { claveCompletada ->
+                AlmacenOfflineEstudiante.marcarUnidadCompletada(context, claveCompletada)
+                clavesCompletadas = AlmacenOfflineEstudiante.obtenerClavesCompletadas(context)
+            },
             onVolver = { unidadSeleccionada = null }
         )
         return
     }
 
-    // Combinamos el material base + material nuevo creado en BD filtrando los PUBLICADOS
+    // Unificamos material publicado + material descargado offline (disponible incluso sin red)
     val catalogoUnificado: List<AsignaturaEducativa> = remember(
         asignaturas,
         asignaturasDb,
         unidadesPorAsignaturaDb.toMap(),
-        revisionesUtp.toMap()
+        revisionesUtp.toMap(),
+        clavesDescargadas,
+        sinConexion
     ) {
         val mapaPorNombre = linkedMapOf<String, MutableList<UnidadEducativa>>()
         val descripciones = mutableMapOf<String, String>()
 
-        // 1. Revisar unidades del material inicial (código)
-        asignaturas.forEach { asig ->
-            descripciones[asig.nombre] = asig.descripcion
-            val publicadas = asig.unidades.filter { unidad ->
-                val clave = "${asig.nombre}::${unidad.titulo}"
-                revisionesUtp[clave]?.estado == "Publicado"
+        if (sinConexion) {
+            // Si no hay internet, cargamos directamente los recursos descargados
+            clavesDescargadas.values.forEach { (nombreAsig, unidad) ->
+                val lista = mapaPorNombre.getOrPut(nombreAsig) { mutableListOf() }
+                if (lista.none { it.titulo == unidad.titulo }) {
+                    lista.add(unidad)
+                }
             }
-            if (publicadas.isNotEmpty()) {
-                mapaPorNombre.getOrPut(asig.nombre) { mutableListOf() }.addAll(publicadas)
+        } else {
+            // 1. Material inicial publicado
+            asignaturas.forEach { asig ->
+                descripciones[asig.nombre] = asig.descripcion
+                val publicadas = asig.unidades.filter { unidad ->
+                    val clave = "${asig.nombre}::${unidad.titulo}"
+                    revisionesUtp[clave]?.estado == "Publicado"
+                }
+                if (publicadas.isNotEmpty()) {
+                    mapaPorNombre.getOrPut(asig.nombre) { mutableListOf() }.addAll(publicadas)
+                }
             }
-        }
 
-        // 2. Revisar unidades creadas en Base de Datos por UTP / Docente
-        asignaturasDb.forEach { asigDb ->
-            if (!descripciones.containsKey(asigDb.nombre)) {
-                descripciones[asigDb.nombre] = asigDb.descripcion
-            }
-            val unidadesDb = unidadesPorAsignaturaDb[asigDb.idAsignatura].orEmpty()
-            val publicadasDb = unidadesDb.filter { u ->
-                val clave = "${asigDb.nombre}::${u.titulo}"
-                revisionesUtp[clave]?.estado == "Publicado"
-            }.map { u ->
-                // Convertimos la unidad de BD al formato interactivo del estudiante
-                UnidadEducativa(
-                    titulo = u.titulo,
-                    descripcion = u.descripcion.ifBlank { "Explora esta nueva lección preparada por tu profesor." },
-                    contenido = u.contenido,
-                    preguntas = listOf(
-                        PreguntaEducativa(
-                            enunciado = "¿Leíste y comprendiste el tema '${u.titulo}'?",
-                            opciones = listOf(
-                                "¡Sí, lo entendí muy bien!",
-                                "Quiero repasarlo un poco más"
-                            ),
-                            indiceCorrecto = 0,
-                            explicacion = "¡Excelente trabajo! Tu docente revisará tu participación."
+            // 2. Material nuevo creado en BD y publicado
+            asignaturasDb.forEach { asigDb ->
+                if (!descripciones.containsKey(asigDb.nombre)) {
+                    descripciones[asigDb.nombre] = asigDb.descripcion
+                }
+                val unidadesDb = unidadesPorAsignaturaDb[asigDb.idAsignatura].orEmpty()
+                val publicadasDb = unidadesDb.filter { u ->
+                    val clave = "${asigDb.nombre}::${u.titulo}"
+                    revisionesUtp[clave]?.estado == "Publicado"
+                }.map { u ->
+                    UnidadEducativa(
+                        titulo = u.titulo,
+                        descripcion = u.descripcion.ifBlank { "Explora esta lección preparada por tu profesor." },
+                        contenido = u.contenido,
+                        preguntas = listOf(
+                            PreguntaEducativa(
+                                enunciado = "¿Leíste y comprendiste el tema '${u.titulo}'?",
+                                opciones = listOf(
+                                    "¡Sí, lo entendí muy bien!",
+                                    "Quiero repasarlo un poco más"
+                                ),
+                                indiceCorrecto = 0,
+                                explicacion = "¡Excelente trabajo! Tu docente revisará tu participación."
+                            )
                         )
                     )
-                )
-            }
-            if (publicadasDb.isNotEmpty()) {
-                val listaDestino = mapaPorNombre.getOrPut(asigDb.nombre) { mutableListOf() }
-                publicadasDb.forEach { nueva ->
-                    if (listaDestino.none { it.titulo == nueva.titulo }) {
-                        listaDestino.add(nueva)
+                }
+                if (publicadasDb.isNotEmpty()) {
+                    val listaDestino = mapaPorNombre.getOrPut(asigDb.nombre) { mutableListOf() }
+                    publicadasDb.forEach { nueva ->
+                        if (listaDestino.none { it.titulo == nueva.titulo }) {
+                            listaDestino.add(nueva)
+                        }
                     }
                 }
             }
@@ -208,7 +346,17 @@ fun PantallaActividadEstudiante(
         }
     }
 
-    // VISTA PRINCIPAL AMIGABLE PARA NIÑOS
+    // Cálculo de progreso general del estudiante
+    val totalUnidadesDisponibles = catalogoUnificado.sumOf { it.unidades.size }
+    val totalUnidadesCompletadas = catalogoUnificado.sumOf { asig ->
+        asig.unidades.count { u -> clavesCompletadas.contains("${asig.nombre}::${u.titulo}") }
+    }
+    val progresoGeneral = if (totalUnidadesDisponibles > 0) {
+        totalUnidadesCompletadas.toFloat() / totalUnidadesDisponibles.toFloat()
+    } else {
+        0f
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -216,7 +364,34 @@ fun PantallaActividadEstudiante(
             .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Banner ilustrado de bienvenida
+        // Indicador de modo offline cuando no hay internet
+        if (sinConexion) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFECB3))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CloudOff,
+                        contentDescription = "Sin conexión",
+                        tint = Color(0xFFE65100)
+                    )
+                    Text(
+                        text = "Modo Sin Conexión: mostrando tus actividades descargadas.",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF5D4037)
+                    )
+                }
+            }
+        }
+
+        // Banner ilustrado con BARRA DE AVANCE GENERAL
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
@@ -232,55 +407,78 @@ fun PantallaActividadEstudiante(
                     )
                     .padding(20.dp)
             ) {
-                // Burbujas decorativas de fondo
                 Canvas(modifier = Modifier.matchParentSize()) {
                     drawCircle(
                         color = Color.White.copy(alpha = 0.14f),
                         radius = 70.dp.toPx(),
                         center = Offset(size.width * 0.9f, size.height * 0.2f)
                     )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.10f),
-                        radius = 45.dp.toPx(),
-                        center = Offset(size.width * 0.75f, size.height * 0.85f)
-                    )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.22f),
-                        modifier = Modifier.size(60.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.EmojiEvents,
-                                contentDescription = "Premio",
-                                tint = Color(0xFFFFEE58),
-                                modifier = Modifier.size(36.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.22f),
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.EmojiEvents,
+                                    contentDescription = "Progreso",
+                                    tint = Color(0xFFFFEE58),
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+
+                        Column {
+                            Text(
+                                text = "¡Hola, Explorador!",
+                                fontSize = 23.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Tu avance general: ${(progresoGeneral * 100).toInt()}%",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFFFEE58)
                             )
                         }
                     }
 
-                    Column {
-                        Text(
-                            text = "¡Hola, Explorador!",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
+                    // Barra de avance global
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(
+                            progress = { progresoGeneral },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                            color = Color(0xFFFFEE58),
+                            trackColor = Color.White.copy(alpha = 0.3f)
                         )
-                        Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Elige una materia con dibujos y empieza tu aventura.",
-                            fontSize = 14.sp,
-                            color = Color.White.copy(alpha = 0.92f)
+                            text = "$totalUnidadesCompletadas de $totalUnidadesDisponibles actividades completadas",
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.9f)
                         )
                     }
                 }
             }
+        }
+
+        if (mensajeDescarga.isNotBlank()) {
+            Text(
+                text = mensajeDescarga,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp
+            )
         }
 
         if (cargando) {
@@ -298,9 +496,7 @@ fun PantallaActividadEstudiante(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFFFFF8E1)
-                )
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1))
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -308,23 +504,20 @@ fun PantallaActividadEstudiante(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.HourglassTop,
-                        contentDescription = "Esperando actividades",
+                        contentDescription = null,
                         tint = Color(0xFFFFA000),
                         modifier = Modifier.size(48.dp)
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "¡Aún no hay misiones publicadas!",
+                        text = if (sinConexion) {
+                            "No tienes recursos descargados para ver sin internet."
+                        } else {
+                            "¡Aún no hay misiones publicadas!"
+                        },
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         color = Color(0xFF5D4037),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Cuando tu profesor publique una actividad, aparecerá aquí con su dibujo.",
-                        fontSize = 14.sp,
-                        color = Color(0xFF6D4C41),
                         textAlign = TextAlign.Center
                     )
                 }
@@ -334,31 +527,31 @@ fun PantallaActividadEstudiante(
                 var desplegado by remember { mutableStateOf(false) }
                 val estilo = obtenerEstiloAsignatura(asignatura.nombre)
 
+                val completadasAsig = asignatura.unidades.count { u ->
+                    clavesCompletadas.contains("${asignatura.nombre}::${u.titulo}")
+                }
+                val progresoAsig = if (asignatura.unidades.isNotEmpty()) {
+                    completadasAsig.toFloat() / asignatura.unidades.size.toFloat()
+                } else {
+                    0f
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = estilo.colorFondoSuave
-                    )
+                    colors = CardDefaults.cardColors(containerColor = estilo.colorFondoSuave)
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
-                        // Figuras suaves de fondo para hacerlo amigable
                         Canvas(modifier = Modifier.matchParentSize()) {
                             drawCircle(
                                 color = estilo.colorPrincipal.copy(alpha = 0.12f),
                                 radius = 65.dp.toPx(),
                                 center = Offset(size.width * 0.92f, 35.dp.toPx())
                             )
-                            drawCircle(
-                                color = estilo.colorPrincipal.copy(alpha = 0.08f),
-                                radius = 40.dp.toPx(),
-                                center = Offset(size.width * 0.15f, size.height * 0.9f)
-                            )
                         }
 
                         Column(Modifier.padding(14.dp)) {
-                            // Cabecera tocable con ícono grande ilustrativo
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -371,14 +564,14 @@ fun PantallaActividadEstudiante(
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
                                     color = estilo.colorPrincipal,
-                                    modifier = Modifier.size(62.dp)
+                                    modifier = Modifier.size(60.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = estilo.icono,
                                             contentDescription = asignatura.nombre,
                                             tint = Color.White,
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(34.dp)
                                         )
                                     }
                                 }
@@ -396,9 +589,20 @@ fun PantallaActividadEstudiante(
                                         fontSize = 20.sp,
                                         color = Color(0xFF263238)
                                     )
+                                    Spacer(Modifier.height(4.dp))
+                                    // Barra de avance individual por asignatura
+                                    LinearProgressIndicator(
+                                        progress = { progresoAsig },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(7.dp)
+                                            .clip(RoundedCornerShape(6.dp)),
+                                        color = estilo.colorPrincipal,
+                                        trackColor = estilo.colorPrincipal.copy(alpha = 0.2f)
+                                    )
                                     Text(
-                                        text = "${asignatura.unidades.size} actividad(es) lista(s)",
-                                        fontSize = 13.sp,
+                                        text = "Avance: $completadasAsig/${asignatura.unidades.size} (${(progresoAsig * 100).toInt()}%)",
+                                        fontSize = 12.sp,
                                         color = Color(0xFF546E7A)
                                     )
                                 }
@@ -411,34 +615,49 @@ fun PantallaActividadEstudiante(
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = if (desplegado) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                            contentDescription = if (desplegado) "Ocultar" else "Ver",
+                                            contentDescription = null,
                                             tint = estilo.colorPrincipal
                                         )
                                     }
                                 }
                             }
 
-                            // Lista comprimida de unidades de esa materia
                             if (desplegado) {
                                 Spacer(Modifier.height(10.dp))
 
                                 asignatura.unidades.forEach { unidad ->
+                                    val claveUnidad = "${asignatura.nombre}::${unidad.titulo}"
+                                    val yaDescargada = clavesDescargadas.containsKey(claveUnidad)
+                                    val yaCompletada = clavesCompletadas.contains(claveUnidad)
+
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(vertical = 5.dp),
                                         shape = RoundedCornerShape(16.dp),
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = Color.White
-                                        )
+                                        colors = CardDefaults.cardColors(containerColor = Color.White)
                                     ) {
                                         Column(Modifier.padding(14.dp)) {
-                                            Text(
-                                                text = unidad.titulo,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 17.sp,
-                                                color = Color(0xFF263238)
-                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = unidad.titulo,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 17.sp,
+                                                    color = Color(0xFF263238),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (yaCompletada) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CheckCircle,
+                                                        contentDescription = "Completada",
+                                                        tint = Color(0xFF43A047)
+                                                    )
+                                                }
+                                            }
 
                                             Spacer(Modifier.height(4.dp))
 
@@ -450,6 +669,7 @@ fun PantallaActividadEstudiante(
 
                                             Spacer(Modifier.height(10.dp))
 
+                                            // Botón principal para iniciar la actividad
                                             Button(
                                                 onClick = {
                                                     unidadSeleccionada = asignatura.nombre to unidad
@@ -460,15 +680,49 @@ fun PantallaActividadEstudiante(
                                                     containerColor = estilo.colorPrincipal
                                                 )
                                             ) {
+                                                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (yaCompletada) "Repetir actividad" else "¡Jugar y aprender!",
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+
+                                            Spacer(Modifier.height(6.dp))
+
+                                            // Botón para descargar recurso offline
+                                            OutlinedButton(
+                                                onClick = {
+                                                    AlmacenOfflineEstudiante.guardarUnidadOffline(
+                                                        context = context,
+                                                        asignatura = asignatura.nombre,
+                                                        unidad = unidad
+                                                    )
+                                                    clavesDescargadas =
+                                                        AlmacenOfflineEstudiante.obtenerTodasDescargadas(context)
+                                                    mensajeDescarga = "✓ '${unidad.titulo}' guardada para ver sin internet."
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp)
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.PlayArrow,
-                                                    contentDescription = null
+                                                    imageVector = if (yaDescargada) {
+                                                        Icons.Filled.CloudDone
+                                                    } else {
+                                                        Icons.Filled.CloudDownload
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = if (yaDescargada) Color(0xFF2E7D32) else estilo.colorPrincipal
                                                 )
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = "¡Jugar y aprender!",
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.Bold
+                                                    text = if (yaDescargada) {
+                                                        "Disponible sin internet"
+                                                    } else {
+                                                        "Descargar para ver sin conexión"
+                                                    },
+                                                    fontSize = 13.sp
                                                 )
                                             }
                                         }
@@ -487,6 +741,7 @@ fun PantallaActividadEstudiante(
 private fun VistaDetalleActividadInfantil(
     nombreAsignatura: String,
     unidad: UnidadEducativa,
+    onActividadCompletada: (String) -> Unit,
     onVolver: () -> Unit
 ) {
     val estilo = remember(nombreAsignatura) { obtenerEstiloAsignatura(nombreAsignatura) }
@@ -500,7 +755,6 @@ private fun VistaDetalleActividadInfantil(
     val preguntas = unidad.preguntas
     val pregunta = preguntas.getOrNull(preguntaActual)
 
-    // Pantalla final de calificación pendiente
     if (actividadFinalizada) {
         Column(
             modifier = Modifier
@@ -549,9 +803,7 @@ private fun VistaDetalleActividadInfantil(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color(0xFFFFF8E1)
-                )
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1))
             ) {
                 Column(
                     modifier = Modifier.padding(20.dp),
@@ -559,7 +811,7 @@ private fun VistaDetalleActividadInfantil(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.HourglassTop,
-                        contentDescription = "Nota pendiente",
+                        contentDescription = null,
                         tint = Color(0xFFFFA000),
                         modifier = Modifier.size(36.dp)
                     )
@@ -580,7 +832,7 @@ private fun VistaDetalleActividadInfantil(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Tu profesor revisará tus respuestas muy pronto.",
+                        text = "Tu avance quedó guardado. Tu profesor revisará tus respuestas pronto.",
                         fontSize = 14.sp,
                         textAlign = TextAlign.Center,
                         color = Color(0xFF5D4037)
@@ -621,7 +873,6 @@ private fun VistaDetalleActividadInfantil(
 
         Spacer(Modifier.height(12.dp))
 
-        // Encabezado ilustrado de la actividad
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -664,7 +915,6 @@ private fun VistaDetalleActividadInfantil(
 
         Spacer(Modifier.height(16.dp))
 
-        // Paso 1: Lectura amigable del contenido antes de las preguntas
         if (leyendoContenido && unidad.contenido.isNotBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -700,16 +950,27 @@ private fun VistaDetalleActividadInfantil(
             return
         }
 
-        // Paso 2: Preguntas interactivas
         if (pregunta != null) {
+            val progresoEvaluacion = (preguntaActual + 1).toFloat() / preguntas.size.toFloat()
+
             Text(
                 text = "Pregunta ${preguntaActual + 1} de ${preguntas.size}",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
                 color = estilo.colorPrincipal
             )
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { progresoEvaluacion },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(6.dp)),
+                color = estilo.colorPrincipal,
+                trackColor = estilo.colorPrincipal.copy(alpha = 0.2f)
+            )
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
 
             Text(
                 text = pregunta.enunciado,
@@ -774,6 +1035,7 @@ private fun VistaDetalleActividadInfantil(
                             opcionSeleccionada = null
                             respondido = false
                         } else {
+                            onActividadCompletada("$nombreAsignatura::${unidad.titulo}")
                             actividadFinalizada = true
                         }
                     },
