@@ -182,7 +182,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         Spacer(Modifier.height(6.dp))
 
         Text(
-            text = "Crea asignaturas/unidades y autoriza el material para que el docente pueda publicarlo.",
+            text = "Crea asignaturas/unidades, autoriza material para el docente o publícalo directamente.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
@@ -201,15 +201,15 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                 Text("Asignaturas creadas en sistema: ${asignaturasGuardadas.size}")
                 Text("Asignaturas base: ${asignaturas.size}")
                 Text("Unidades autorizadas listas para docente: ${revisiones.values.count { it.estado == "Autorizado" }}")
-                Text("Unidades ya publicadas por docentes: ${revisiones.values.count { it.estado == "Publicado" }}")
+                Text("Unidades publicadas (Docente / UTP): ${revisiones.values.count { it.estado == "Publicado" }}")
             }
         }
 
         Spacer(Modifier.height(16.dp))
 
-
+        // =========================================================
         // SECCIÓN 1: CREACIÓN Y AUTORIZACIÓN DE ASIGNATURAS
-
+        // =========================================================
         Button(
             onClick = {
                 nombreAsignatura = ""
@@ -230,7 +230,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
 
         Text(
-            "Aquí aparecen las asignaturas creadas por UTP y las unidades propuestas por docentes pendientes de autorización.",
+            "Aquí aparecen las asignaturas creadas por UTP y las unidades propuestas por docentes.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -375,27 +375,54 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
                                     Spacer(Modifier.height(8.dp))
 
-                                    // Botón exclusivo de UTP para autorizar al docente
-                                    Button(
-                                        onClick = {
-                                            cambiarEstado(
-                                                clave,
-                                                asignatura.nombre,
-                                                unidad.titulo,
-                                                "Autorizado",
-                                                "Unidad autorizada por UTP para publicación docente"
-                                            )
-                                        },
-                                        enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
-                                        modifier = Modifier.fillMaxWidth()
+                                    // Acciones de UTP: Autorizar para docente O Publicar directamente
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            if (revision.estado == "Autorizado" || revision.estado == "Publicado") {
-                                                "✓ Autorizada para docente"
-                                            } else {
-                                                "Autorizar para docente"
-                                            }
-                                        )
+                                        Button(
+                                            onClick = {
+                                                cambiarEstado(
+                                                    clave,
+                                                    asignatura.nombre,
+                                                    unidad.titulo,
+                                                    "Autorizado",
+                                                    "Unidad autorizada por UTP para publicación docente"
+                                                )
+                                            },
+                                            enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                if (revision.estado == "Autorizado") {
+                                                    "✓ Autorizada"
+                                                } else {
+                                                    "Autorizar"
+                                                }
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                cambiarEstado(
+                                                    clave,
+                                                    asignatura.nombre,
+                                                    unidad.titulo,
+                                                    "Publicado",
+                                                    "Unidad publicada directamente por UTP"
+                                                )
+                                            },
+                                            enabled = revision.estado != "Publicado",
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                if (revision.estado == "Publicado") {
+                                                    "✓ Publicada"
+                                                } else {
+                                                    "Publicar ya"
+                                                }
+                                            )
+                                        }
                                     }
 
                                     Spacer(Modifier.height(4.dp))
@@ -408,20 +435,20 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                             onClick = {
                                                 val obs = revision.observacion.trim()
                                                 if (obs.isBlank()) {
-                                                    aviso = "Escribe una observación antes de solicitar correcciones."
+                                                    aviso = "Escribe una observación antes de deshabilitar o pedir correcciones."
                                                 } else {
                                                     cambiarEstado(
                                                         clave,
                                                         asignatura.nombre,
                                                         unidad.titulo,
                                                         "Deshabilitado",
-                                                        "Corrección solicitada: $obs"
+                                                        "Deshabilitado por UTP: $obs"
                                                     )
                                                 }
                                             },
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Text("Pedir corrección")
+                                            Text("Deshabilitar")
                                         }
 
                                         OutlinedButton(
@@ -454,9 +481,9 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         HorizontalDivider()
         Spacer(Modifier.height(16.dp))
 
-
+        // =========================================================
         // SECCIÓN 2: REVISIÓN DEL MATERIAL INICIAL (COMPRIMIDO)
-
+        // =========================================================
         Text(
             "Revisión del material inicial",
             fontWeight = FontWeight.Bold,
@@ -464,7 +491,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
 
         Text(
-            "Autoriza las unidades base para que aparezcan habilitadas en el panel del docente.",
+            "Autoriza las unidades base para el docente o publícalas directamente para los estudiantes.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -581,46 +608,75 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
                                     Spacer(Modifier.height(6.dp))
 
-                                    Button(
-                                        onClick = {
-                                            cambiarEstado(
-                                                clave,
-                                                nombreAsig,
-                                                unidad.titulo,
-                                                "Autorizado",
-                                                "Contenido autorizado por UTP"
-                                            )
-                                        },
-                                        enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
-                                        modifier = Modifier.fillMaxWidth()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            if (revision.estado == "Autorizado" || revision.estado == "Publicado") {
-                                                "✓ Autorizado (listo para docente)"
-                                            } else {
-                                                "Autorizar contenido"
-                                            }
-                                        )
+                                        Button(
+                                            onClick = {
+                                                cambiarEstado(
+                                                    clave,
+                                                    nombreAsig,
+                                                    unidad.titulo,
+                                                    "Autorizado",
+                                                    "Contenido autorizado por UTP"
+                                                )
+                                            },
+                                            enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                if (revision.estado == "Autorizado") {
+                                                    "✓ Autorizado"
+                                                } else {
+                                                    "Autorizar"
+                                                }
+                                            )
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                cambiarEstado(
+                                                    clave,
+                                                    nombreAsig,
+                                                    unidad.titulo,
+                                                    "Publicado",
+                                                    "Contenido publicado directamente por UTP"
+                                                )
+                                            },
+                                            enabled = revision.estado != "Publicado",
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                if (revision.estado == "Publicado") {
+                                                    "✓ Publicado"
+                                                } else {
+                                                    "Publicar ya"
+                                                }
+                                            )
+                                        }
                                     }
+
+                                    Spacer(Modifier.height(4.dp))
 
                                     OutlinedButton(
                                         onClick = {
                                             val obs = revision.observacion.trim()
                                             if (obs.isBlank()) {
-                                                aviso = "Escribe una observación antes de solicitar correcciones."
+                                                aviso = "Escribe una observación antes de deshabilitar o solicitar correcciones."
                                             } else {
                                                 cambiarEstado(
                                                     clave,
                                                     nombreAsig,
                                                     unidad.titulo,
                                                     "Deshabilitado",
-                                                    "Corrección solicitada: $obs"
+                                                    "Deshabilitado por UTP: $obs"
                                                 )
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Solicitar correcciones")
+                                        Text("Deshabilitar / Pedir correcciones")
                                     }
 
                                     revision.historial
@@ -744,7 +800,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                         minLines = 3
                     )
                     Text(
-                        "Una vez creada, podrás autorizarla para que el docente la publique.",
+                        "Al crearse, quedará lista para autorizarse al docente o publicarse directamente.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -755,6 +811,10 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                     enabled = tituloUnidad.isNotBlank() && !cargando,
                     onClick = {
                         val seleccionada = asignaturaSeleccionada ?: return@TextButton
+                        val tituloLimpio = tituloUnidad.trim()
+                        val clave = "${seleccionada.nombre}::$tituloLimpio"
+                        val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+
                         scope.launch {
                             cargando = true
                             try {
@@ -762,14 +822,29 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                     unidadDao.insertar(
                                         Unidad(
                                             idAsignatura = seleccionada.idAsignatura,
-                                            titulo = tituloUnidad.trim(),
+                                            titulo = tituloLimpio,
                                             descripcion = descripcionUnidad.trim(),
-                                            contenido = contenidoUnidad.trim(),
-                                            publicada = false
+                                            contenido = contenidoUnidad.trim()
+                                        )
+                                    )
+                                    revisionDao.guardar(
+                                        RevisionUtp(
+                                            clave = clave,
+                                            asignatura = seleccionada.nombre,
+                                            unidadTitulo = tituloLimpio,
+                                            estado = "En revisión",
+                                            historial = "$fecha — Unidad creada por UTP"
                                         )
                                     )
                                 }
-                                aviso = "Unidad creada. Ahora puedes autorizarla para el docente."
+                                revisiones[clave] = RevisionUtp(
+                                    clave = clave,
+                                    asignatura = seleccionada.nombre,
+                                    unidadTitulo = tituloLimpio,
+                                    estado = "En revisión",
+                                    historial = "$fecha — Unidad creada por UTP"
+                                )
+                                aviso = "Unidad creada correctamente."
                                 mostrarFormularioUnidad = false
                             } catch (_: Exception) {
                                 aviso = "No se pudo crear la unidad."
@@ -790,30 +865,29 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
     }
 
-    // Confirmación eliminar asignatura
+    // Diálogo confirmar eliminación de asignatura
     if (confirmacion && asignaturaSeleccionada != null) {
         AlertDialog(
             onDismissRequest = { confirmacion = false },
             title = { Text("Eliminar asignatura") },
             text = {
-                Text("¿Eliminar ${asignaturaSeleccionada!!.nombre} y todas sus unidades?")
+                Text("¿Deseas eliminar '${asignaturaSeleccionada!!.nombre}' y sus unidades asociadas?")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val seleccionada = asignaturaSeleccionada
-                        confirmacion = false
-                        if (seleccionada != null) {
-                            scope.launch {
-                                try {
-                                    withContext(Dispatchers.IO) {
-                                        asignaturaDao.eliminar(seleccionada)
-                                    }
-                                    asignaturaSeleccionada = null
-                                    aviso = "Asignatura eliminada."
-                                } catch (_: Exception) {
-                                    aviso = "No se pudo eliminar la asignatura."
+                        val seleccionada = asignaturaSeleccionada ?: return@TextButton
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    asignaturaDao.eliminar(seleccionada)
                                 }
+                                asignaturaSeleccionada = null
+                                confirmacion = false
+                                aviso = "Asignatura eliminada."
+                            } catch (_: Exception) {
+                                confirmacion = false
+                                aviso = "No se pudo eliminar la asignatura."
                             }
                         }
                     }
