@@ -25,4 +25,6 @@ interface AsignaturaDao {
 
     @Delete
     suspend fun eliminar(asignatura: Asignatura)
+    @Query("SELECT * FROM asignaturas WHERE LOWER(nombre) = LOWER(:nombre) LIMIT 1")
+    suspend fun obtenerPorNombre(nombre: String): Asignatura?
 }

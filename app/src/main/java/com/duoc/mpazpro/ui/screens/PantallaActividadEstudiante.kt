@@ -44,13 +44,21 @@ import androidx.compose.ui.unit.sp
 import com.duoc.mpazpro.AsignaturaEducativa
 import com.duoc.mpazpro.PreguntaEducativa
 import com.duoc.mpazpro.UnidadEducativa
+import com.duoc.mpazpro.data.CalificacionUnidad
 import com.duoc.mpazpro.data.MpazDatabase
 import com.duoc.mpazpro.data.RevisionUtp
 import com.duoc.mpazpro.data.Unidad
+import com.duoc.mpazpro.network.RegistroProgresoDto
+import com.duoc.mpazpro.network.RetrofitClient
+import com.duoc.mpazpro.ui.components.ConversorPreguntasJson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 // -------------------------------------------------------------------
 // ALMACENAMIENTO LOCAL OFFLINE Y DETECCIÓN DE CONEXIÓN
@@ -202,21 +210,41 @@ private fun obtenerEstiloAsignatura(nombre: String): EstiloAsignaturaInfantil {
     }
 }
 
+// -------------------------------------------------------------------
+// CÁLCULO DE NOTA ESCALA CHILENA (1.0 A 7.0 - 60% EXIGENCIA)
+// -------------------------------------------------------------------
+private fun calcularNotaChilena(
+    correctas: Int,
+    total: Int,
+    exigencia: Float = 0.60f
+): Double {
+    if (total <= 0) return 1.0
+    val puntajeMinimoAprobacion = total * exigencia
+    val nota = if (correctas < puntajeMinimoAprobacion) {
+        1.0 + 3.0 * (correctas / puntajeMinimoAprobacion)
+    } else {
+        4.0 + 3.0 * ((correctas - puntajeMinimoAprobacion) / (total - puntajeMinimoAprobacion))
+    }
+    return String.format(Locale.US, "%.1f", nota.coerceIn(1.0, 7.0)).toDouble()
+}
+
 @Composable
 fun PantallaActividadEstudiante(
-    asignaturas: List<AsignaturaEducativa>
+    asignaturas: List<AsignaturaEducativa>,
+    nombreEstudiante: String = "Estudiante"
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val db = remember(context) { MpazDatabase.obtenerInstancia(context) }
     val revisionDao = remember(db) { db.revisionUtpDao() }
     val asignaturaDao = remember(db) { db.asignaturaDao() }
     val unidadDao = remember(db) { db.unidadDao() }
+    val calificacionDao = remember(db) { db.calificacionUnidadDao() }
 
     val asignaturasDb by asignaturaDao.obtenerTodas().collectAsState(initial = emptyList())
     val unidadesPorAsignaturaDb = remember { mutableStateMapOf<Long, List<Unidad>>() }
     val revisionesUtp = remember { mutableStateMapOf<String, RevisionUtp>() }
 
-    // Estados reactivos para progreso y descargas offline
     var clavesDescargadas by remember {
         mutableStateOf(AlmacenOfflineEstudiante.obtenerTodasDescargadas(context))
     }
@@ -238,6 +266,30 @@ fun PantallaActividadEstudiante(
                 revisionDao.obtenerTodas().forEach { revision ->
                     revisionesUtp[revision.clave] = revision
                 }
+                // Sincroniza calificaciones pendientes cuando vuelve la red
+                if (!sinConexion) {
+                    val pendientes = calificacionDao.obtenerPendientes()
+                    pendientes.forEach { p ->
+                        try {
+                            val resp = RetrofitClient.apiService.guardarProgreso(
+                                RegistroProgresoDto(
+                                    estudianteNombre = p.estudianteNombre,
+                                    asignatura = p.asignatura,
+                                    unidadTitulo = p.unidadTitulo,
+                                    correctas = p.correctas,
+                                    totalPreguntas = p.totalPreguntas,
+                                    nota = p.nota,
+                                    aprobado = p.aprobado,
+                                    fecha = p.fecha
+                                )
+                            )
+                            if (resp.isSuccessful) {
+                                calificacionDao.marcarSincronizada(p.idRegistro)
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
         } catch (_: Exception) {
         } finally {
@@ -257,16 +309,40 @@ fun PantallaActividadEstudiante(
         VistaDetalleActividadInfantil(
             nombreAsignatura = actual.first,
             unidad = actual.second,
+            nombreEstudiante = nombreEstudiante,
             onActividadCompletada = { claveCompletada ->
                 AlmacenOfflineEstudiante.marcarUnidadCompletada(context, claveCompletada)
                 clavesCompletadas = AlmacenOfflineEstudiante.obtenerClavesCompletadas(context)
+            },
+            onGuardarCalificacion = { calificacion ->
+                scope.launch(Dispatchers.IO) {
+                    val idLocal = calificacionDao.insertar(calificacion)
+                    try {
+                        val resp = RetrofitClient.apiService.guardarProgreso(
+                            RegistroProgresoDto(
+                                estudianteNombre = calificacion.estudianteNombre,
+                                asignatura = calificacion.asignatura,
+                                unidadTitulo = calificacion.unidadTitulo,
+                                correctas = calificacion.correctas,
+                                totalPreguntas = calificacion.totalPreguntas,
+                                nota = calificacion.nota,
+                                aprobado = calificacion.aprobado,
+                                fecha = calificacion.fecha
+                            )
+                        )
+                        if (resp.isSuccessful) {
+                            calificacionDao.marcarSincronizada(idLocal)
+                        }
+                    } catch (_: Exception) {
+                        // Queda guardado localmente en Room con sincronizado = false
+                    }
+                }
             },
             onVolver = { unidadSeleccionada = null }
         )
         return
     }
 
-    // Unificamos material publicado + material descargado offline (disponible incluso sin red)
     val catalogoUnificado: List<AsignaturaEducativa> = remember(
         asignaturas,
         asignaturasDb,
@@ -279,7 +355,6 @@ fun PantallaActividadEstudiante(
         val descripciones = mutableMapOf<String, String>()
 
         if (sinConexion) {
-            // Si no hay internet, cargamos directamente los recursos descargados
             clavesDescargadas.values.forEach { (nombreAsig, unidad) ->
                 val lista = mapaPorNombre.getOrPut(nombreAsig) { mutableListOf() }
                 if (lista.none { it.titulo == unidad.titulo }) {
@@ -287,7 +362,6 @@ fun PantallaActividadEstudiante(
                 }
             }
         } else {
-            // 1. Material inicial publicado
             asignaturas.forEach { asig ->
                 descripciones[asig.nombre] = asig.descripcion
                 val publicadas = asig.unidades.filter { unidad ->
@@ -299,7 +373,6 @@ fun PantallaActividadEstudiante(
                 }
             }
 
-            // 2. Material nuevo creado en BD y publicado
             asignaturasDb.forEach { asigDb ->
                 if (!descripciones.containsKey(asigDb.nombre)) {
                     descripciones[asigDb.nombre] = asigDb.descripcion
@@ -309,21 +382,24 @@ fun PantallaActividadEstudiante(
                     val clave = "${asigDb.nombre}::${u.titulo}"
                     revisionesUtp[clave]?.estado == "Publicado"
                 }.map { u ->
+                    val preguntasReales = ConversorPreguntasJson.desdeJson(u.preguntasJson)
                     UnidadEducativa(
                         titulo = u.titulo,
                         descripcion = u.descripcion.ifBlank { "Explora esta lección preparada por tu profesor." },
                         contenido = u.contenido,
-                        preguntas = listOf(
-                            PreguntaEducativa(
-                                enunciado = "¿Leíste y comprendiste el tema '${u.titulo}'?",
-                                opciones = listOf(
-                                    "¡Sí, lo entendí muy bien!",
-                                    "Quiero repasarlo un poco más"
-                                ),
-                                indiceCorrecto = 0,
-                                explicacion = "¡Excelente trabajo! Tu docente revisará tu participación."
+                        preguntas = preguntasReales.ifEmpty {
+                            listOf(
+                                PreguntaEducativa(
+                                    enunciado = "¿Leíste y comprendiste el tema '${u.titulo}'?",
+                                    opciones = listOf(
+                                        "¡Sí, lo entendí muy bien!",
+                                        "Quiero repasarlo un poco más"
+                                    ),
+                                    indiceCorrecto = 0,
+                                    explicacion = "¡Excelente trabajo! Tu participación quedó registrada."
+                                )
                             )
-                        )
+                        }
                     )
                 }
                 if (publicadasDb.isNotEmpty()) {
@@ -346,7 +422,6 @@ fun PantallaActividadEstudiante(
         }
     }
 
-    // Cálculo de progreso general del estudiante
     val totalUnidadesDisponibles = catalogoUnificado.sumOf { it.unidades.size }
     val totalUnidadesCompletadas = catalogoUnificado.sumOf { asig ->
         asig.unidades.count { u -> clavesCompletadas.contains("${asig.nombre}::${u.titulo}") }
@@ -364,7 +439,6 @@ fun PantallaActividadEstudiante(
             .padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Indicador de modo offline cuando no hay internet
         if (sinConexion) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -391,7 +465,6 @@ fun PantallaActividadEstudiante(
             }
         }
 
-        // Banner ilustrado con BARRA DE AVANCE GENERAL
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
@@ -437,7 +510,7 @@ fun PantallaActividadEstudiante(
 
                         Column {
                             Text(
-                                text = "¡Hola, Explorador!",
+                                text = "¡Hola, $nombreEstudiante!",
                                 fontSize = 23.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
@@ -451,7 +524,6 @@ fun PantallaActividadEstudiante(
                         }
                     }
 
-                    // Barra de avance global
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         LinearProgressIndicator(
                             progress = { progresoGeneral },
@@ -590,7 +662,6 @@ fun PantallaActividadEstudiante(
                                         color = Color(0xFF263238)
                                     )
                                     Spacer(Modifier.height(4.dp))
-                                    // Barra de avance individual por asignatura
                                     LinearProgressIndicator(
                                         progress = { progresoAsig },
                                         modifier = Modifier
@@ -669,7 +740,6 @@ fun PantallaActividadEstudiante(
 
                                             Spacer(Modifier.height(10.dp))
 
-                                            // Botón principal para iniciar la actividad
                                             Button(
                                                 onClick = {
                                                     unidadSeleccionada = asignatura.nombre to unidad
@@ -691,7 +761,6 @@ fun PantallaActividadEstudiante(
 
                                             Spacer(Modifier.height(6.dp))
 
-                                            // Botón para descargar recurso offline
                                             OutlinedButton(
                                                 onClick = {
                                                     AlmacenOfflineEstudiante.guardarUnidadOffline(
@@ -699,29 +768,19 @@ fun PantallaActividadEstudiante(
                                                         asignatura = asignatura.nombre,
                                                         unidad = unidad
                                                     )
-                                                    clavesDescargadas =
-                                                        AlmacenOfflineEstudiante.obtenerTodasDescargadas(context)
-                                                    mensajeDescarga = "✓ '${unidad.titulo}' guardada para ver sin internet."
+                                                    clavesDescargadas = AlmacenOfflineEstudiante.obtenerTodasDescargadas(context)
+                                                    mensajeDescarga = "Actividad guardada para usar sin conexión: ${unidad.titulo}"
                                                 },
                                                 modifier = Modifier.fillMaxWidth(),
                                                 shape = RoundedCornerShape(14.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = if (yaDescargada) {
-                                                        Icons.Filled.CloudDone
-                                                    } else {
-                                                        Icons.Filled.CloudDownload
-                                                    },
-                                                    contentDescription = null,
-                                                    tint = if (yaDescargada) Color(0xFF2E7D32) else estilo.colorPrincipal
+                                                    imageVector = if (yaDescargada) Icons.Filled.CloudDone else Icons.Filled.CloudDownload,
+                                                    contentDescription = null
                                                 )
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (yaDescargada) {
-                                                        "Disponible sin internet"
-                                                    } else {
-                                                        "Descargar para ver sin conexión"
-                                                    },
+                                                    text = if (yaDescargada) "Guardada sin conexión" else "Descargar para usar sin red",
                                                     fontSize = 13.sp
                                                 )
                                             }
@@ -737,318 +796,248 @@ fun PantallaActividadEstudiante(
     }
 }
 
+// -------------------------------------------------------------------
+// VISTA DETALLE DE ACTIVIDAD CON CALIFICACIÓN AUTOMÁTICA Y REGISTRO
+// -------------------------------------------------------------------
 @Composable
 private fun VistaDetalleActividadInfantil(
     nombreAsignatura: String,
     unidad: UnidadEducativa,
+    nombreEstudiante: String,
     onActividadCompletada: (String) -> Unit,
+    onGuardarCalificacion: (CalificacionUnidad) -> Unit,
     onVolver: () -> Unit
 ) {
-    val estilo = remember(nombreAsignatura) { obtenerEstiloAsignatura(nombreAsignatura) }
+    val estilo = obtenerEstiloAsignatura(nombreAsignatura)
+    val claveUnidad = "$nombreAsignatura::${unidad.titulo}"
 
-    var leyendoContenido by remember { mutableStateOf(unidad.contenido.isNotBlank()) }
-    var preguntaActual by remember { mutableIntStateOf(0) }
-    var opcionSeleccionada by remember { mutableStateOf<Int?>(null) }
-    var respondido by remember { mutableStateOf(false) }
-    var actividadFinalizada by remember { mutableStateOf(false) }
+    val respuestasSeleccionadas = remember { mutableStateMapOf<Int, Int>() }
+    var evaluado by remember { mutableStateOf(false) }
 
-    val preguntas = unidad.preguntas
-    val pregunta = preguntas.getOrNull(preguntaActual)
+    val totalPreguntas = unidad.preguntas.size
+    val todasRespondidas = respuestasSeleccionadas.size == totalPreguntas && totalPreguntas > 0
 
-    if (actividadFinalizada) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = estilo.colorFondoSuave,
-                modifier = Modifier.size(100.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.CheckCircle,
-                        contentDescription = "Completado",
-                        modifier = Modifier.size(64.dp),
-                        tint = Color(0xFF43A047)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                text = "¡Misión Completada!",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center,
-                color = Color(0xFF263238)
-            )
-
-            Spacer(Modifier.height(6.dp))
-
-            Text(
-                text = unidad.titulo,
-                fontSize = 18.sp,
-                color = estilo.colorPrincipal,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1))
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.HourglassTop,
-                        contentDescription = null,
-                        tint = Color(0xFFFFA000),
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Calificación",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF6D4C41)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "La nota aún no está disponible",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFFE65100),
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Tu avance quedó guardado. Tu profesor revisará tus respuestas pronto.",
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center,
-                        color = Color(0xFF5D4037)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(28.dp))
-
-            Button(
-                onClick = onVolver,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
-            ) {
-                Text("Volver a mis materias", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        return
+    val correctas = remember(evaluado, respuestasSeleccionadas.toMap()) {
+        unidad.preguntas.mapIndexed { index, pregunta ->
+            if (respuestasSeleccionadas[index] == pregunta.indiceCorrecto) 1 else 0
+        }.sum()
     }
+    val notaFinal = remember(correctas, totalPreguntas) {
+        calcularNotaChilena(correctas, totalPreguntas)
+    }
+    val aprobado = notaFinal >= 4.0
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        OutlinedButton(
-            onClick = onVolver,
-            modifier = Modifier.align(Alignment.Start),
-            shape = RoundedCornerShape(14.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Volver a materias")
+            IconButton(onClick = onVolver) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Volver",
+                    tint = estilo.colorPrincipal
+                )
+            }
+            Text(
+                text = nombreAsignatura,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = estilo.colorPrincipal
+            )
         }
-
-        Spacer(Modifier.height(12.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = estilo.colorFondoSuave)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = estilo.colorPrincipal,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = estilo.icono,
-                            contentDescription = null,
-                            tint = Color.White
-                        )
-                    }
-                }
-                Column {
+                Text(
+                    text = unidad.titulo,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF263238)
+                )
+                if (unidad.contenido.isNotBlank()) {
                     Text(
-                        text = nombreAsignatura,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = estilo.colorPrincipal
-                    )
-                    Text(
-                        text = unidad.titulo,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFF263238)
+                        text = unidad.contenido,
+                        fontSize = 15.sp,
+                        color = Color(0xFF37474F),
+                        lineHeight = 22.sp
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-
-        if (leyendoContenido && unidad.contenido.isNotBlank()) {
+        if (evaluado) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (aprobado) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (aprobado) "🎉 ¡Misión Superada!" else "💪 ¡Sigue Intentando!",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (aprobado) Color(0xFF2E7D32) else Color(0xFFC62828)
+                    )
+                    Text(
+                        text = "Nota: $notaFinal",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Black,
+                        color = if (aprobado) Color(0xFF1B5E20) else Color(0xFFB71C1C)
+                    )
+                    Text(
+                        text = "Acertaste $correctas de $totalPreguntas preguntas",
+                        fontSize = 14.sp,
+                        color = Color(0xFF455A64)
+                    )
+                }
+            }
+        }
+
+        unidad.preguntas.forEachIndexed { idxPregunta, pregunta ->
+            val seleccionActual = respuestasSeleccionadas[idxPregunta]
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.White),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "📚 Leamos juntos:",
+                        text = "${idxPregunta + 1}. ${pregunta.enunciado}",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = estilo.colorPrincipal
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = unidad.contenido,
                         fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                        color = Color(0xFF37474F)
+                        color = Color(0xFF263238)
                     )
-                    Spacer(Modifier.height(18.dp))
-                    Button(
-                        onClick = { leyendoContenido = false },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
-                    ) {
-                        Text("¡Listo! Ir a las preguntas", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+
+                    pregunta.opciones.forEachIndexed { idxOpcion, textoOpcion ->
+                        val estaSeleccionada = seleccionActual == idxOpcion
+                        val esLaCorrecta = idxOpcion == pregunta.indiceCorrecto
+
+                        val colorFondo = when {
+                            !evaluado && estaSeleccionada -> estilo.colorPrincipal.copy(alpha = 0.16f)
+                            evaluado && esLaCorrecta -> Color(0xFFC8E6C9)
+                            evaluado && estaSeleccionada && !esLaCorrecta -> Color(0xFFFFCDD2)
+                            else -> Color(0xFFF5F5F5)
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(enabled = !evaluado) {
+                                    respuestasSeleccionadas[idxPregunta] = idxOpcion
+                                },
+                            color = colorFondo
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = estaSeleccionada,
+                                    onClick = null
+                                )
+                                Text(
+                                    text = textoOpcion,
+                                    fontSize = 15.sp,
+                                    color = Color(0xFF263238),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (evaluado && pregunta.explicacion.isNotBlank()) {
+                        Text(
+                            text = "💡 ${pregunta.explicacion}",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF37474F),
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
                     }
                 }
             }
-            return
         }
 
-        if (pregunta != null) {
-            val progresoEvaluacion = (preguntaActual + 1).toFloat() / preguntas.size.toFloat()
-
-            Text(
-                text = "Pregunta ${preguntaActual + 1} de ${preguntas.size}",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold,
-                color = estilo.colorPrincipal
-            )
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { progresoEvaluacion },
+        if (!evaluado) {
+            Button(
+                onClick = {
+                    evaluado = true
+                    if (aprobado) {
+                        onActividadCompletada(claveUnidad)
+                    }
+                    val fechaActual = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                        .format(Date())
+                    onGuardarCalificacion(
+                        CalificacionUnidad(
+                            estudianteNombre = nombreEstudiante,
+                            asignatura = nombreAsignatura,
+                            unidadTitulo = unidad.titulo,
+                            correctas = correctas,
+                            totalPreguntas = totalPreguntas,
+                            nota = notaFinal,
+                            aprobado = aprobado,
+                            fecha = fechaActual
+                        )
+                    )
+                },
+                enabled = todasRespondidas,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(6.dp)),
-                color = estilo.colorPrincipal,
-                trackColor = estilo.colorPrincipal.copy(alpha = 0.2f)
-            )
-
-            Spacer(Modifier.height(12.dp))
-
-            Text(
-                text = pregunta.enunciado,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-
-            pregunta.opciones.forEachIndexed { index, opcion ->
-                val esCorrecta = index == pregunta.indiceCorrecto
-                val colorBoton = when {
-                    !respondido -> estilo.colorPrincipal
-                    index == opcionSeleccionada && esCorrecta -> Color(0xFF43A047)
-                    index == opcionSeleccionada && !esCorrecta -> Color(0xFFE53935)
-                    else -> estilo.colorPrincipal.copy(alpha = 0.6f)
-                }
-
-                Button(
-                    onClick = {
-                        if (!respondido) {
-                            opcionSeleccionada = index
-                            respondido = true
-                        }
+                    .height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
+            ) {
+                Text(
+                    text = if (todasRespondidas) {
+                        "Revisar mis respuestas"
+                    } else {
+                        "Responde todas (${respuestasSeleccionadas.size}/$totalPreguntas)"
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colorBoton),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 5.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text(
-                        text = opcion,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                }
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
-
-            if (respondido) {
-                Spacer(Modifier.height(12.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = estilo.colorFondoSuave)
-                ) {
-                    Text(
-                        text = pregunta.explicacion,
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(14.dp),
-                        color = Color(0xFF263238)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Button(
-                    onClick = {
-                        if (preguntaActual < preguntas.size - 1) {
-                            preguntaActual++
-                            opcionSeleccionada = null
-                            respondido = false
-                        } else {
-                            onActividadCompletada("$nombreAsignatura::${unidad.titulo}")
-                            actividadFinalizada = true
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
-                ) {
-                    Text(
-                        text = if (preguntaActual < preguntas.size - 1) "Siguiente pregunta →" else "¡Terminar actividad!",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+        } else {
+            OutlinedButton(
+                onClick = {
+                    respuestasSeleccionadas.clear()
+                    evaluado = false
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Text("Volver a intentar", fontWeight = FontWeight.Bold)
             }
         }
     }

@@ -27,6 +27,8 @@ import com.duoc.mpazpro.data.MpazDatabase
 import com.duoc.mpazpro.data.Usuario
 import com.duoc.mpazpro.data.UsuarioRepository
 import com.duoc.mpazpro.ui.screens.PantallaActividadEstudiante
+import com.duoc.mpazpro.ui.screens.PantallaDocente
+import com.duoc.mpazpro.ui.screens.PantallaUTP
 import com.duoc.mpazpro.ui.theme.MpazProTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -991,7 +993,8 @@ fun PantallaPanel(
             when {
                 rolNormalizado.contains("ESTUDIANTE") -> {
                     PantallaActividadEstudiante(
-                        asignaturas = asignaturasEducativas
+                        asignaturas = asignaturasEducativas,
+                        nombreEstudiante = usuario.nombre
                     )
                 }
 

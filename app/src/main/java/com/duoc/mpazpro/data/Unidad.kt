@@ -24,5 +24,6 @@ data class Unidad(
     val titulo: String,
     val descripcion: String = "",
     val contenido: String = "",
+    val preguntasJson: String = "",
     val publicada: Boolean = false
 )

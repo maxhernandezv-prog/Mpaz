@@ -16,7 +16,7 @@ interface ApiService {
         @Body request: LoginRequest
     ): Response<AuthResponse>
 
-    //Asignaturas
+    // 2. Asignaturas
     @GET("api/asignaturas")
     suspend fun getAsignaturas(): Response<List<AsignaturaDto>>
 
@@ -41,4 +41,13 @@ interface ApiService {
         @Path("id") id: Long,
         @Body body: Map<String, String>
     ): Response<UnidadDto>
+
+    // 4. Registro de progreso y calificaciones
+    @GET("api/progreso")
+    suspend fun getProgreso(): Response<List<RegistroProgresoDto>>
+
+    @POST("api/progreso")
+    suspend fun guardarProgreso(
+        @Body request: RegistroProgresoDto
+    ): Response<RegistroProgresoDto>
 }

@@ -1,11 +1,16 @@
-package com.duoc.mpazpro
+package com.duoc.mpazpro.ui.screens
 
+import com.duoc.mpazpro.AsignaturaEducativa
+import com.duoc.mpazpro.ui.components.ConstructorCuestionarioAlternativas
+import com.duoc.mpazpro.ui.components.ConversorPreguntasJson
+import com.duoc.mpazpro.ui.components.PreguntaBorrador
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +45,9 @@ import com.duoc.mpazpro.data.Asignatura
 import com.duoc.mpazpro.data.MpazDatabase
 import com.duoc.mpazpro.data.RevisionUtp
 import com.duoc.mpazpro.data.Unidad
+import com.duoc.mpazpro.network.AsignaturaDto
+import com.duoc.mpazpro.network.RetrofitClient
+import com.duoc.mpazpro.network.UnidadDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -67,16 +76,16 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
     var nombreAsignatura by remember { mutableStateOf("") }
     var descripcionAsignatura by remember { mutableStateOf("") }
-    var tituloUnidad by remember { mutableStateOf("") }
-    var descripcionUnidad by remember { mutableStateOf("") }
-    var contenidoUnidad by remember { mutableStateOf("") }
+    var tituloActividad by remember { mutableStateOf("") }
+    var descripcionActividad by remember { mutableStateOf("") }
+    var contenidoActividad by remember { mutableStateOf("") }
+    val preguntasBorrador = remember { mutableStateListOf(PreguntaBorrador()) }
 
     var mostrarFormularioAsignatura by remember { mutableStateOf(false) }
-    var mostrarFormularioUnidad by remember { mutableStateOf(false) }
+    var mostrarFormularioActividad by remember { mutableStateOf(false) }
 
     var confirmacion by remember { mutableStateOf(false) }
     var aviso by remember { mutableStateOf("") }
-    var cargando by remember { mutableStateOf(false) }
 
     var filtro by remember { mutableStateOf("Todos") }
 
@@ -182,7 +191,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         Spacer(Modifier.height(6.dp))
 
         Text(
-            text = "Crea asignaturas/unidades, autoriza material para el docente o publícalo directamente.",
+            text = "Crea asignaturas/actividades con cuestionarios, autoriza material para el docente o publícalo directamente.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
@@ -200,12 +209,21 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                 Spacer(Modifier.height(8.dp))
                 Text("Asignaturas creadas en sistema: ${asignaturasGuardadas.size}")
                 Text("Asignaturas base: ${asignaturas.size}")
-                Text("Unidades autorizadas listas para docente: ${revisiones.values.count { it.estado == "Autorizado" }}")
-                Text("Unidades publicadas (Docente / UTP): ${revisiones.values.count { it.estado == "Publicado" }}")
+                Text("Actividades autorizadas listas para docente: ${revisiones.values.count { it.estado == "Autorizado" }}")
+                Text("Actividades publicadas (Docente / UTP): ${revisiones.values.count { it.estado == "Publicado" }}")
             }
         }
 
         Spacer(Modifier.height(16.dp))
+
+        if (aviso.isNotBlank()) {
+            Text(
+                text = aviso,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
 
         // =========================================================
         // SECCIÓN 1: CREACIÓN Y AUTORIZACIÓN DE ASIGNATURAS
@@ -224,13 +242,13 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         Spacer(Modifier.height(12.dp))
 
         Text(
-            "Asignaturas y unidades creadas (Base de Datos)",
+            "Asignaturas y actividades creadas (Base de Datos)",
             fontWeight = FontWeight.Bold,
             fontSize = 18.sp
         )
 
         Text(
-            "Aquí aparecen las asignaturas creadas por UTP y las unidades propuestas por docentes.",
+            "Aquí aparecen las asignaturas creadas por UTP y las actividades propuestas por docentes.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -295,14 +313,16 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                         ) {
                             Button(
                                 onClick = {
-                                    tituloUnidad = ""
-                                    descripcionUnidad = ""
-                                    contenidoUnidad = ""
-                                    mostrarFormularioUnidad = true
+                                    tituloActividad = ""
+                                    descripcionActividad = ""
+                                    contenidoActividad = ""
+                                    preguntasBorrador.clear()
+                                    preguntasBorrador.add(PreguntaBorrador())
+                                    mostrarFormularioActividad = true
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("＋ Crear unidad")
+                                Text("＋ Crear actividad")
                             }
 
                             OutlinedButton(
@@ -317,7 +337,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
                         if (unidadesGuardadas.isEmpty()) {
                             Text(
-                                "Esta asignatura aún no tiene unidades registradas.",
+                                "Esta asignatura aún no tiene actividades registradas.",
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
@@ -326,6 +346,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                         unidadesGuardadas.forEach { unidad ->
                             val clave = "${asignatura.nombre}::${unidad.titulo}"
                             val revision = revisionActual(clave, asignatura.nombre, unidad.titulo)
+                            val cantidadPreguntas = ConversorPreguntasJson.desdeJson(unidad.preguntasJson).size
 
                             Card(
                                 modifier = Modifier
@@ -340,6 +361,12 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                         text = unidad.titulo,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
+                                    )
+                                    Text(
+                                        text = "Preguntas configuradas: $cantidadPreguntas",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.secondary
                                     )
                                     if (unidad.descripcion.isNotBlank()) {
                                         Text(unidad.descripcion, fontSize = 13.sp)
@@ -375,7 +402,6 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
                                     Spacer(Modifier.height(8.dp))
 
-                                    // Acciones de UTP: Autorizar para docente O Publicar directamente
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -387,7 +413,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                     asignatura.nombre,
                                                     unidad.titulo,
                                                     "Autorizado",
-                                                    "Unidad autorizada por UTP para publicación docente"
+                                                    "Actividad autorizada por UTP para publicación docente"
                                                 )
                                             },
                                             enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
@@ -409,7 +435,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                     asignatura.nombre,
                                                     unidad.titulo,
                                                     "Publicado",
-                                                    "Unidad publicada directamente por UTP"
+                                                    "Actividad publicada directamente por UTP"
                                                 )
                                             },
                                             enabled = revision.estado != "Publicado",
@@ -458,9 +484,9 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                         withContext(Dispatchers.IO) {
                                                             unidadDao.eliminar(unidad)
                                                         }
-                                                        aviso = "Unidad eliminada."
+                                                        aviso = "Actividad eliminada."
                                                     } catch (_: Exception) {
-                                                        aviso = "No se pudo eliminar la unidad."
+                                                        aviso = "No se pudo eliminar la actividad."
                                                     }
                                                 }
                                             },
@@ -482,7 +508,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         Spacer(Modifier.height(16.dp))
 
         // =========================================================
-        // SECCIÓN 2: REVISIÓN DEL MATERIAL INICIAL (COMPRIMIDO)
+        // SECCIÓN 2: REVISIÓN DEL MATERIAL INICIAL
         // =========================================================
         Text(
             "Revisión del material inicial",
@@ -491,7 +517,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
 
         Text(
-            "Autoriza las unidades base para el docente o publícalas directamente para los estudiantes.",
+            "Autoriza las actividades base para el docente o publícalas directamente para los estudiantes.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -521,14 +547,14 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         Spacer(Modifier.height(8.dp))
 
         val asignaturasAgrupadas = asignaturas.map { asignatura ->
-            val unidadesFiltradas = asignatura.unidades.filter { unidad ->
+            val actividadesFiltradas = asignatura.unidades.filter { unidad ->
                 val clave = "${asignatura.nombre}::${unidad.titulo}"
                 filtro == "Todos" || revisionActual(clave, asignatura.nombre, unidad.titulo).estado == filtro
             }
-            asignatura.nombre to unidadesFiltradas
+            asignatura.nombre to actividadesFiltradas
         }.filter { it.second.isNotEmpty() }
 
-        asignaturasAgrupadas.forEach { (nombreAsig, unidades) ->
+        asignaturasAgrupadas.forEach { (nombreAsig, actividades) ->
             var desplegado by remember { mutableStateOf(false) }
 
             Card(
@@ -553,23 +579,23 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "${unidades.size} unidad(es)",
+                                text = "${actividades.size} actividad(es)",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
 
                         TextButton(onClick = { desplegado = !desplegado }) {
-                            Text(if (desplegado) "▲ Ocultar" else "▼ Ver unidades")
+                            Text(if (desplegado) "▲ Ocultar" else "▼ Ver actividades")
                         }
                     }
 
                     if (desplegado) {
                         Spacer(Modifier.height(8.dp))
 
-                        unidades.forEach { unidad ->
-                            val clave = "$nombreAsig::${unidad.titulo}"
-                            val revision = revisionActual(clave, nombreAsig, unidad.titulo)
+                        actividades.forEach { actividad ->
+                            val clave = "$nombreAsig::${actividad.titulo}"
+                            val revision = revisionActual(clave, nombreAsig, actividad.titulo)
 
                             Card(
                                 modifier = Modifier
@@ -581,13 +607,13 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                             ) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(
-                                        text = unidad.titulo,
+                                        text = actividad.titulo,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp
                                     )
-                                    Text(unidad.descripcion, fontSize = 13.sp)
+                                    Text(actividad.descripcion, fontSize = 13.sp)
                                     Spacer(Modifier.height(4.dp))
-                                    Text("Preguntas: ${unidad.preguntas.size}", fontSize = 12.sp)
+                                    Text("Preguntas: ${actividad.preguntas.size}", fontSize = 12.sp)
                                     Text(
                                         text = "Estado: ${revision.estado}",
                                         fontWeight = FontWeight.Bold,
@@ -617,9 +643,9 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                 cambiarEstado(
                                                     clave,
                                                     nombreAsig,
-                                                    unidad.titulo,
+                                                    actividad.titulo,
                                                     "Autorizado",
-                                                    "Contenido autorizado por UTP"
+                                                    "Actividad autorizada por UTP"
                                                 )
                                             },
                                             enabled = revision.estado != "Autorizado" && revision.estado != "Publicado",
@@ -627,7 +653,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                         ) {
                                             Text(
                                                 if (revision.estado == "Autorizado") {
-                                                    "✓ Autorizado"
+                                                    "✓ Autorizada"
                                                 } else {
                                                     "Autorizar"
                                                 }
@@ -639,9 +665,9 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                 cambiarEstado(
                                                     clave,
                                                     nombreAsig,
-                                                    unidad.titulo,
+                                                    actividad.titulo,
                                                     "Publicado",
-                                                    "Contenido publicado directamente por UTP"
+                                                    "Actividad publicada directamente por UTP"
                                                 )
                                             },
                                             enabled = revision.estado != "Publicado",
@@ -649,7 +675,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                         ) {
                                             Text(
                                                 if (revision.estado == "Publicado") {
-                                                    "✓ Publicado"
+                                                    "✓ Publicada"
                                                 } else {
                                                     "Publicar ya"
                                                 }
@@ -668,7 +694,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                                 cambiarEstado(
                                                     clave,
                                                     nombreAsig,
-                                                    unidad.titulo,
+                                                    actividad.titulo,
                                                     "Deshabilitado",
                                                     "Deshabilitado por UTP: $obs"
                                                 )
@@ -696,28 +722,21 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                 }
             }
         }
-
-        if (aviso.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = aviso,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Medium
-            )
-        }
     }
 
-    // Diálogo crear asignatura
+    // =========================================================
+    // DIÁLOGO 1: CREAR NUEVA ASIGNATURA
+    // =========================================================
     if (mostrarFormularioAsignatura) {
         AlertDialog(
             onDismissRequest = { mostrarFormularioAsignatura = false },
             title = { Text("Nueva asignatura") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = nombreAsignatura,
                         onValueChange = { nombreAsignatura = it },
-                        label = { Text("Nombre de la asignatura") },
+                        label = { Text("Nombre de la asignatura *") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
@@ -731,32 +750,41 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = nombreAsignatura.isNotBlank() && !cargando,
+                Button(
+                    enabled = nombreAsignatura.isNotBlank(),
                     onClick = {
+                        val nombreLimpio = nombreAsignatura.trim()
+                        val descLimpia = descripcionAsignatura.trim()
                         scope.launch {
-                            cargando = true
                             try {
                                 withContext(Dispatchers.IO) {
                                     asignaturaDao.insertar(
                                         Asignatura(
-                                            nombre = nombreAsignatura.trim(),
-                                            descripcion = descripcionAsignatura.trim(),
-                                            publicada = false
+                                            nombre = nombreLimpio,
+                                            descripcion = descLimpia,
+                                            publicada = true
                                         )
                                     )
+                                    try {
+                                        RetrofitClient.apiService.crearAsignatura(
+                                            AsignaturaDto(
+                                                nombre = nombreLimpio,
+                                                descripcion = descLimpia,
+                                                publicada = true
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                    }
                                 }
-                                aviso = "Asignatura creada correctamente."
+                                aviso = "Asignatura '$nombreLimpio' creada."
                                 mostrarFormularioAsignatura = false
                             } catch (_: Exception) {
-                                aviso = "No se pudo crear la asignatura. Verifica que no esté duplicada."
-                            } finally {
-                                cargando = false
+                                aviso = "No se pudo crear la asignatura."
                             }
                         }
                     }
                 ) {
-                    Text(if (cargando) "Guardando..." else "Guardar")
+                    Text("Guardar")
                 }
             },
             dismissButton = {
@@ -767,127 +795,150 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
     }
 
-    // Diálogo crear unidad
-    if (mostrarFormularioUnidad && asignaturaSeleccionada != null) {
+    // =========================================================
+    // DIÁLOGO 2: CREAR NUEVA ACTIVIDAD CON CUESTIONARIO
+    // =========================================================
+    if (mostrarFormularioActividad && asignaturaSeleccionada != null) {
+        val asigActual = asignaturaSeleccionada!!
+        val hayPreguntasValidas = preguntasBorrador.any { p ->
+            p.enunciado.isNotBlank() && p.opciones.count { it.isNotBlank() } >= 2
+        }
+
         AlertDialog(
-            onDismissRequest = { mostrarFormularioUnidad = false },
-            title = { Text("Nueva unidad en ${asignaturaSeleccionada!!.nombre}") },
+            onDismissRequest = { mostrarFormularioActividad = false },
+            title = { Text("Nueva actividad en ${asigActual.nombre}") },
             text = {
                 Column(
                     modifier = Modifier
-                        .height(340.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedTextField(
-                        value = tituloUnidad,
-                        onValueChange = { tituloUnidad = it },
-                        label = { Text("Título de la unidad") },
+                        value = tituloActividad,
+                        onValueChange = { tituloActividad = it },
+                        label = { Text("Título de la actividad *") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+
+                    OutlinedTextField(
+                        value = descripcionActividad,
+                        onValueChange = { descripcionActividad = it },
+                        label = { Text("Descripción breve") },
                         modifier = Modifier.fillMaxWidth()
                     )
+
                     OutlinedTextField(
-                        value = descripcionUnidad,
-                        onValueChange = { descripcionUnidad = it },
-                        label = { Text("Descripción") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2
-                    )
-                    OutlinedTextField(
-                        value = contenidoUnidad,
-                        onValueChange = { contenidoUnidad = it },
+                        value = contenidoActividad,
+                        onValueChange = { contenidoActividad = it },
                         label = { Text("Contenido educativo") },
                         modifier = Modifier.fillMaxWidth(),
                         minLines = 3
                     )
-                    Text(
-                        "Al crearse, quedará lista para autorizarse al docente o publicarse directamente.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    HorizontalDivider()
+
+                    ConstructorCuestionarioAlternativas(preguntas = preguntasBorrador)
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = tituloUnidad.isNotBlank() && !cargando,
+                Button(
+                    enabled = tituloActividad.isNotBlank() && hayPreguntasValidas,
                     onClick = {
-                        val seleccionada = asignaturaSeleccionada ?: return@TextButton
-                        val tituloLimpio = tituloUnidad.trim()
-                        val clave = "${seleccionada.nombre}::$tituloLimpio"
-                        val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+                        val tituloLimpio = tituloActividad.trim()
+                        val descLimpia = descripcionActividad.trim()
+                        val contLimpio = contenidoActividad.trim()
+                        val jsonPreguntas = ConversorPreguntasJson.aJson(preguntasBorrador)
 
                         scope.launch {
-                            cargando = true
                             try {
                                 withContext(Dispatchers.IO) {
                                     unidadDao.insertar(
                                         Unidad(
-                                            idAsignatura = seleccionada.idAsignatura,
+                                            idAsignatura = asigActual.idAsignatura,
                                             titulo = tituloLimpio,
-                                            descripcion = descripcionUnidad.trim(),
-                                            contenido = contenidoUnidad.trim()
+                                            descripcion = descLimpia,
+                                            contenido = contLimpio,
+                                            preguntasJson = jsonPreguntas,
+                                            publicada = true
                                         )
                                     )
-                                    revisionDao.guardar(
-                                        RevisionUtp(
-                                            clave = clave,
-                                            asignatura = seleccionada.nombre,
-                                            unidadTitulo = tituloLimpio,
-                                            estado = "En revisión",
-                                            historial = "$fecha — Unidad creada por UTP"
-                                        )
+
+                                    val clave = "${asigActual.nombre}::$tituloLimpio"
+                                    val fecha = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                                        .format(Date())
+                                    val rev = RevisionUtp(
+                                        clave = clave,
+                                        asignatura = asigActual.nombre,
+                                        unidadTitulo = tituloLimpio,
+                                        estado = "Autorizado",
+                                        observacion = "",
+                                        historial = "$fecha — Actividad creada y autorizada por UTP"
                                     )
+                                    revisionDao.guardar(rev)
+                                    revisiones[clave] = rev
+
+                                    try {
+                                        RetrofitClient.apiService.crearUnidad(
+                                            UnidadDto(
+                                                idAsignatura = asigActual.idAsignatura,
+                                                asignaturaNombre = asigActual.nombre,
+                                                titulo = tituloLimpio,
+                                                descripcion = descLimpia,
+                                                contenido = contLimpio,
+                                                preguntasJson = jsonPreguntas,
+                                                estado = "Autorizado"
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                    }
                                 }
-                                revisiones[clave] = RevisionUtp(
-                                    clave = clave,
-                                    asignatura = seleccionada.nombre,
-                                    unidadTitulo = tituloLimpio,
-                                    estado = "En revisión",
-                                    historial = "$fecha — Unidad creada por UTP"
-                                )
-                                aviso = "Unidad creada correctamente."
-                                mostrarFormularioUnidad = false
+                                aviso = "Actividad '$tituloLimpio' creada y autorizada."
+                                mostrarFormularioActividad = false
                             } catch (_: Exception) {
-                                aviso = "No se pudo crear la unidad."
-                            } finally {
-                                cargando = false
+                                aviso = "No se pudo guardar la actividad."
                             }
                         }
                     }
                 ) {
-                    Text(if (cargando) "Guardando..." else "Guardar")
+                    Text("Crear y autorizar")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { mostrarFormularioUnidad = false }) {
+                TextButton(onClick = { mostrarFormularioActividad = false }) {
                     Text("Cancelar")
                 }
             }
         )
     }
 
-    // Diálogo confirmar eliminación de asignatura
+    // =========================================================
+    // DIÁLOGO 3: CONFIRMAR ELIMINACIÓN DE ASIGNATURA
+    // =========================================================
     if (confirmacion && asignaturaSeleccionada != null) {
+        val asigEliminar = asignaturaSeleccionada!!
         AlertDialog(
             onDismissRequest = { confirmacion = false },
             title = { Text("Eliminar asignatura") },
             text = {
-                Text("¿Deseas eliminar '${asignaturaSeleccionada!!.nombre}' y sus unidades asociadas?")
+                Text("¿Seguro que deseas eliminar '${asigEliminar.nombre}' y todas sus actividades asociadas?")
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
-                        val seleccionada = asignaturaSeleccionada ?: return@TextButton
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    asignaturaDao.eliminar(seleccionada)
+                                    asignaturaDao.eliminar(asigEliminar)
                                 }
                                 asignaturaSeleccionada = null
-                                confirmacion = false
                                 aviso = "Asignatura eliminada."
                             } catch (_: Exception) {
-                                confirmacion = false
                                 aviso = "No se pudo eliminar la asignatura."
+                            } finally {
+                                confirmacion = false
                             }
                         }
                     }
