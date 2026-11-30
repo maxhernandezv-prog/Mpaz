@@ -24,7 +24,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,7 +51,6 @@ import com.duoc.mpazpro.network.RegistroProgresoDto
 import com.duoc.mpazpro.network.RetrofitClient
 import com.duoc.mpazpro.network.UnidadDto
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -89,25 +87,13 @@ fun PantallaDocente(
         mutableStateOf<List<RegistroProgresoDto>>(emptyList())
     }
 
-    var idAsignaturaSeleccionada by remember {
-        mutableStateOf<Long?>(null)
-    }
-
-    val unidadesGuardadas by remember(idAsignaturaSeleccionada) {
-        val idActual = idAsignaturaSeleccionada
-        if (idActual == null) {
-            flowOf(emptyList<Unidad>())
-        } else {
-            unidadDao.obtenerPorAsignatura(idActual)
-        }
-    }.collectAsState(initial = emptyList())
-
     val configuraciones = remember { mutableStateMapOf<String, ConfiguracionDocente>() }
     val revisionesUtp = remember { mutableStateMapOf<String, RevisionUtp>() }
 
     var cargando by remember { mutableStateOf(true) }
-    var guardando by remember { mutableStateOf(false) }
     var aviso by remember { mutableStateOf("") }
+
+    var actividadAEliminar by remember { mutableStateOf<Pair<String, Unidad>?>(null) }
 
     val nombresAsignaturasDisponibles = remember(asignaturas, asignaturasGuardadas) {
         val setNombres = linkedSetOf<String>()
@@ -125,18 +111,6 @@ fun PantallaDocente(
     var descripcionNuevaActividad by remember { mutableStateOf("") }
     var contenidoNuevaActividad by remember { mutableStateOf("") }
     val preguntasBorrador = remember { mutableStateListOf(PreguntaBorrador()) }
-
-    LaunchedEffect(asignaturasGuardadas) {
-        if (idAsignaturaSeleccionada == null && asignaturasGuardadas.isNotEmpty()) {
-            idAsignaturaSeleccionada = asignaturasGuardadas.first().idAsignatura
-        }
-        if (
-            idAsignaturaSeleccionada != null &&
-            asignaturasGuardadas.none { it.idAsignatura == idAsignaturaSeleccionada }
-        ) {
-            idAsignaturaSeleccionada = asignaturasGuardadas.firstOrNull()?.idAsignatura
-        }
-    }
 
     LaunchedEffect(configuracionDao, revisionDao) {
         try {
@@ -173,6 +147,27 @@ fun PantallaDocente(
                 asignatura = asignatura,
                 unidadTitulo = titulo
             )
+    }
+
+    fun actualizarLimiteIntentos(
+        clave: String,
+        configActual: ConfiguracionDocente,
+        tituloActividad: String,
+        nuevoLimite: Int
+    ) {
+        val ajustado = nuevoLimite.coerceIn(1, 10)
+        val nuevaCfg = configActual.copy(limiteIntentos = ajustado)
+        configuraciones[clave] = nuevaCfg
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    configuracionDao.guardar(nuevaCfg)
+                }
+                aviso = "Intentos actualizados a $ajustado en '$tituloActividad'."
+            } catch (_: Exception) {
+                aviso = "No se pudo actualizar el límite de intentos."
+            }
+        }
     }
 
     fun obtenerRevision(
@@ -236,16 +231,13 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Crea nuevas actividades con preguntas de alternativas para revisión UTP y publica el material autorizado.",
+            text = "Crea nuevas actividades con preguntas de alternativas y publica el material autorizado.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Button(
             onClick = {
-                val asigActiva = asignaturasGuardadas.firstOrNull {
-                    it.idAsignatura == idAsignaturaSeleccionada
-                }?.nombre
-                nombreAsignaturaDestino = asigActiva ?: nombresAsignaturasDisponibles.first()
+                nombreAsignaturaDestino = nombresAsignaturasDisponibles.first()
                 tituloNuevaActividad = ""
                 descripcionNuevaActividad = ""
                 contenidoNuevaActividad = ""
@@ -255,7 +247,7 @@ fun PantallaDocente(
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("＋ Crear nueva actividad (enviar a revisión UTP)")
+            Text("＋ Crear nueva actividad")
         }
 
         if (cargando) {
@@ -281,7 +273,7 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Solo aparecen las actividades aprobadas por UTP. Puedes publicarlas o retirarlas.",
+            text = "Solo aparecen las actividades aprobadas por UTP. Puedes configurar intentos, publicarlas o retirarlas.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -348,6 +340,11 @@ fun PantallaDocente(
 
                             actividades.forEach { actividad ->
                                 val clave = "$nombreAsignatura::${actividad.titulo}"
+                                val config = obtenerConfiguracion(
+                                    clave = clave,
+                                    asignatura = nombreAsignatura,
+                                    titulo = actividad.titulo
+                                )
                                 val revision = obtenerRevision(clave, nombreAsignatura, actividad.titulo)
                                 val esPublicado = revision.estado == "Publicado"
 
@@ -385,6 +382,30 @@ fun PantallaDocente(
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+
+                                        Spacer(Modifier.height(8.dp))
+                                        HorizontalDivider()
+                                        Spacer(Modifier.height(8.dp))
+
+                                        SelectorLimiteIntentos(
+                                            limiteActual = config.limiteIntentos,
+                                            onDisminuir = {
+                                                actualizarLimiteIntentos(
+                                                    clave = clave,
+                                                    configActual = config,
+                                                    tituloActividad = actividad.titulo,
+                                                    nuevoLimite = config.limiteIntentos - 1
+                                                )
+                                            },
+                                            onAumentar = {
+                                                actualizarLimiteIntentos(
+                                                    clave = clave,
+                                                    configActual = config,
+                                                    tituloActividad = actividad.titulo,
+                                                    nuevoLimite = config.limiteIntentos + 1
+                                                )
+                                            }
+                                        )
 
                                         Spacer(Modifier.height(8.dp))
 
@@ -433,7 +454,7 @@ fun PantallaDocente(
         Spacer(Modifier.height(8.dp))
 
         // =========================================================
-        // SECCIÓN 2: ASIGNATURAS Y ACTIVIDADES CREADAS (BASE DE DATOS)
+        // SECCIÓN 2: ACTIVIDADES CREADAS Y EN REVISIÓN
         // =========================================================
         Text(
             text = "Actividades creadas y en revisión",
@@ -442,244 +463,207 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Selecciona una asignatura para revisar el estado de sus actividades o publicar las ya autorizadas por UTP.",
+            text = "Despliega cada asignatura para gestionar publicación, límite de intentos o eliminar actividades.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         if (asignaturasGuardadas.isEmpty()) {
-            Text(
-                text = "Aún no hay actividades creadas. Usa el botón '＋ Crear nueva actividad' de arriba para enviar la primera a UTP.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                asignaturasGuardadas.forEach { asignatura ->
-                    FilterChip(
-                        selected = idAsignaturaSeleccionada == asignatura.idAsignatura,
-                        onClick = {
-                            idAsignaturaSeleccionada = asignatura.idAsignatura
-                            aviso = ""
-                        },
-                        label = { Text(asignatura.nombre) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        val asignaturaSeleccionada = asignaturasGuardadas.firstOrNull {
-            it.idAsignatura == idAsignaturaSeleccionada
-        }
-
-        if (asignaturaSeleccionada != null) {
-            Text(
-                text = asignaturaSeleccionada.nombre,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            if (asignaturaSeleccionada.descripcion.isNotBlank()) {
-                Text(asignaturaSeleccionada.descripcion)
-            }
-
-            if (unidadesGuardadas.isEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
                 Text(
-                    text = "Esta asignatura todavía no tiene actividades creadas.",
+                    text = "Aún no hay actividades creadas. Usa el botón '＋ Crear nueva actividad' de arriba.",
+                    modifier = Modifier.padding(14.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        } else {
+            asignaturasGuardadas.forEach { asignatura ->
+                val actividadesAsig by unidadDao
+                    .obtenerPorAsignatura(asignatura.idAsignatura)
+                    .collectAsState(initial = emptyList())
 
-            unidadesGuardadas.forEach { unidad ->
-                val clave = "${asignaturaSeleccionada.nombre}::${unidad.titulo}"
-                val config = obtenerConfiguracion(
-                    clave = clave,
-                    asignatura = asignaturaSeleccionada.nombre,
-                    titulo = unidad.titulo
-                )
-                val revision = obtenerRevision(
-                    clave = clave,
-                    asignatura = asignaturaSeleccionada.nombre,
-                    titulo = unidad.titulo
-                )
-                val estaAutorizada = revision.estado == "Autorizado" || revision.estado == "Publicado"
-                val estaPublicada = revision.estado == "Publicado"
-                val cantidadPreguntas = ConversorPreguntasJson.desdeJson(unidad.preguntasJson).size
+                var desplegado by remember { mutableStateOf(false) }
 
                 Card(
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = unidad.titulo,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            text = "Preguntas configuradas: $cantidadPreguntas",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-
-                        Text(
-                            text = "Estado UTP: ${revision.estado}",
-                            fontWeight = FontWeight.Bold,
-                            color = if (estaAutorizada) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            }
-                        )
-
-                        if (revision.observacion.isNotBlank()) {
-                            Text(
-                                text = "Observación UTP: ${revision.observacion}",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        if (unidad.descripcion.isNotBlank()) {
-                            Text(unidad.descripcion)
-                        }
-
-                        if (unidad.contenido.isNotBlank()) {
-                            Text(
-                                text = "Contenido:",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(unidad.contenido)
-                        }
-
-                        if (!estaAutorizada) {
-                            Text(
-                                text = "Pendiente de autorización por UTP para poder publicarse.",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else if (estaPublicada) {
-                            OutlinedButton(
-                                onClick = {
-                                    cambiarEstadoPublicacion(
-                                        clave = clave,
-                                        asignatura = asignaturaSeleccionada.nombre,
-                                        titulo = unidad.titulo,
-                                        nuevoEstado = "Autorizado",
-                                        detalleHistorial = "Publicación retirada por docente"
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Retirar publicación")
-                            }
-                        } else {
-                            Button(
-                                onClick = {
-                                    cambiarEstadoPublicacion(
-                                        clave = clave,
-                                        asignatura = asignaturaSeleccionada.nombre,
-                                        titulo = unidad.titulo,
-                                        nuevoEstado = "Publicado",
-                                        detalleHistorial = "Actividad publicada por docente"
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Publicar para estudiantes")
-                            }
-                        }
-
-                        HorizontalDivider()
-
-                        Text(
-                            text = "Parámetros pedagógicos",
-                            fontWeight = FontWeight.SemiBold
-                        )
-
-                        OutlinedTextField(
-                            value = config.objetivosAprendizaje,
-                            onValueChange = { nuevoValor ->
-                                configuraciones[clave] = config.copy(
-                                    objetivosAprendizaje = nuevoValor
-                                )
-                            },
-                            label = { Text("Objetivos de Aprendizaje (OA)") },
-                            placeholder = { Text("Ej.: OA 2, OA 4") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        OutlinedTextField(
-                            value = config.tipoActividad,
-                            onValueChange = { nuevoValor ->
-                                configuraciones[clave] = config.copy(
-                                    tipoActividad = nuevoValor
-                                )
-                            },
-                            label = { Text("Tipo de actividad") },
-                            placeholder = { Text("Desafío, práctica, cuestionario…") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        OutlinedTextField(
-                            value = config.instrucciones,
-                            onValueChange = { nuevoValor ->
-                                configuraciones[clave] = config.copy(
-                                    instrucciones = nuevoValor
-                                )
-                            },
-                            label = { Text("Instrucciones para la actividad") },
-                            placeholder = { Text("Escribe las instrucciones...") },
-                            modifier = Modifier.fillMaxWidth(),
-                            minLines = 2
-                        )
-
+                    Column(Modifier.padding(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Límite de intentos")
-                            Text("${config.limiteIntentos}")
+                            Column {
+                                Text(
+                                    text = asignatura.nombre,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "${actividadesAsig.size} actividad(es) creada(s)",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            TextButton(onClick = { desplegado = !desplegado }) {
+                                Text(if (desplegado) "▲ Ocultar" else "▼ Ver actividades")
+                            }
                         }
 
-                        Slider(
-                            value = config.limiteIntentos.toFloat(),
-                            onValueChange = { nuevoValor ->
-                                configuraciones[clave] = config.copy(
-                                    limiteIntentos = nuevoValor.toInt().coerceIn(1, 10)
-                                )
-                            },
-                            valueRange = 1f..10f,
-                            steps = 8
-                        )
+                        if (desplegado) {
+                            Spacer(Modifier.height(8.dp))
 
-                        OutlinedButton(
-                            onClick = {
-                                val actual = configuraciones[clave] ?: config
-                                scope.launch {
-                                    guardando = true
-                                    try {
-                                        withContext(Dispatchers.IO) {
-                                            configuracionDao.guardar(actual)
+                            if (actividadesAsig.isEmpty()) {
+                                Text(
+                                    text = "Esta asignatura todavía no tiene actividades registradas.",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                )
+                            }
+
+                            actividadesAsig.forEach { unidad ->
+                                val clave = "${asignatura.nombre}::${unidad.titulo}"
+                                val config = obtenerConfiguracion(
+                                    clave = clave,
+                                    asignatura = asignatura.nombre,
+                                    titulo = unidad.titulo
+                                )
+                                val revision = obtenerRevision(
+                                    clave = clave,
+                                    asignatura = asignatura.nombre,
+                                    titulo = unidad.titulo
+                                )
+                                val estaAutorizada = revision.estado == "Autorizado" || revision.estado == "Publicado"
+                                val estaPublicada = revision.estado == "Publicado"
+                                val cantidadPreguntas = ConversorPreguntasJson.desdeJson(unidad.preguntasJson).size
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surface
+                                    )
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = unidad.titulo,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp
+                                        )
+
+                                        if (unidad.descripcion.isNotBlank()) {
+                                            Text(unidad.descripcion, fontSize = 13.sp)
                                         }
-                                        aviso = "Configuración guardada: ${unidad.titulo}"
-                                    } catch (_: Exception) {
-                                        aviso = "No se pudo guardar la configuración de ${unidad.titulo}."
-                                    } finally {
-                                        guardando = false
+
+                                        Spacer(Modifier.height(4.dp))
+
+                                        Text("Preguntas: $cantidadPreguntas", fontSize = 12.sp)
+
+                                        Text(
+                                            text = "Estado: ${revision.estado}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (estaAutorizada) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.secondary
+                                            }
+                                        )
+
+                                        if (revision.observacion.isNotBlank()) {
+                                            Text(
+                                                text = "Observación UTP: ${revision.observacion}",
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+
+                                        Spacer(Modifier.height(8.dp))
+                                        HorizontalDivider()
+                                        Spacer(Modifier.height(8.dp))
+
+                                        SelectorLimiteIntentos(
+                                            limiteActual = config.limiteIntentos,
+                                            onDisminuir = {
+                                                actualizarLimiteIntentos(
+                                                    clave = clave,
+                                                    configActual = config,
+                                                    tituloActividad = unidad.titulo,
+                                                    nuevoLimite = config.limiteIntentos - 1
+                                                )
+                                            },
+                                            onAumentar = {
+                                                actualizarLimiteIntentos(
+                                                    clave = clave,
+                                                    configActual = config,
+                                                    tituloActividad = unidad.titulo,
+                                                    nuevoLimite = config.limiteIntentos + 1
+                                                )
+                                            }
+                                        )
+
+                                        Spacer(Modifier.height(8.dp))
+
+                                        if (estaAutorizada) {
+                                            if (estaPublicada) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        cambiarEstadoPublicacion(
+                                                            clave = clave,
+                                                            asignatura = asignatura.nombre,
+                                                            titulo = unidad.titulo,
+                                                            nuevoEstado = "Autorizado",
+                                                            detalleHistorial = "Publicación retirada por docente"
+                                                        )
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("Retirar publicación")
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = {
+                                                        cambiarEstadoPublicacion(
+                                                            clave = clave,
+                                                            asignatura = asignatura.nombre,
+                                                            titulo = unidad.titulo,
+                                                            nuevoEstado = "Publicado",
+                                                            detalleHistorial = "Actividad publicada por docente"
+                                                        )
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("Publicar para estudiantes")
+                                                }
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                actividadAEliminar = asignatura.nombre to unidad
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Eliminar actividad",
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
                                     }
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !guardando
-                        ) {
-                            Text(if (guardando) "Guardando..." else "Guardar parámetros")
+                            }
                         }
                     }
                 }
@@ -805,6 +789,49 @@ fun PantallaDocente(
     }
 
     // =========================================================
+    // DIÁLOGO: CONFIRMAR ELIMINACIÓN DE ACTIVIDAD
+    // =========================================================
+    val pendienteEliminar = actividadAEliminar
+    if (pendienteEliminar != null) {
+        val (nombreAsigEliminar, unidadEliminar) = pendienteEliminar
+        AlertDialog(
+            onDismissRequest = { actividadAEliminar = null },
+            title = { Text("Eliminar actividad") },
+            text = {
+                Text("¿Seguro que deseas eliminar la actividad '${unidadEliminar.titulo}' de $nombreAsigEliminar?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    unidadDao.eliminar(unidadEliminar)
+                                }
+                                val clave = "$nombreAsigEliminar::${unidadEliminar.titulo}"
+                                revisionesUtp.remove(clave)
+                                configuraciones.remove(clave)
+                                aviso = "Actividad '${unidadEliminar.titulo}' eliminada."
+                            } catch (_: Exception) {
+                                aviso = "No se pudo eliminar la actividad."
+                            } finally {
+                                actividadAEliminar = null
+                            }
+                        }
+                    }
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { actividadAEliminar = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // =========================================================
     // DIÁLOGO: CREAR ACTIVIDAD CON CUESTIONARIO DE ALTERNATIVAS
     // =========================================================
     if (mostrarFormularioActividad) {
@@ -814,7 +841,7 @@ fun PantallaDocente(
 
         AlertDialog(
             onDismissRequest = { mostrarFormularioActividad = false },
-            title = { Text("Nueva actividad para UTP") },
+            title = { Text("Nueva actividad") },
             text = {
                 Column(
                     modifier = Modifier
@@ -917,7 +944,7 @@ fun PantallaDocente(
                                         unidadTitulo = tituloLimpio,
                                         estado = "En revisión",
                                         observacion = "",
-                                        historial = "$fecha — Actividad creada por docente con cuestionario y enviada a UTP"
+                                        historial = "$fecha — Actividad creada por docente con cuestionario"
                                     )
                                     revisionDao.guardar(rev)
                                     revisionesUtp[clave] = rev
@@ -936,10 +963,8 @@ fun PantallaDocente(
                                         )
                                     } catch (_: Exception) {
                                     }
-
-                                    idAsignaturaSeleccionada = idAsig
                                 }
-                                aviso = "Actividad '$tituloLimpio' enviada a revisión UTP."
+                                aviso = "Actividad '$tituloLimpio' creada y enviada a revisión UTP."
                                 mostrarFormularioActividad = false
                             } catch (_: Exception) {
                                 aviso = "No se pudo guardar la actividad."
@@ -947,7 +972,7 @@ fun PantallaDocente(
                         }
                     }
                 ) {
-                    Text("Enviar a UTP")
+                    Text("Guardar actividad")
                 }
             },
             dismissButton = {
@@ -956,5 +981,43 @@ fun PantallaDocente(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SelectorLimiteIntentos(
+    limiteActual: Int,
+    onDisminuir: () -> Unit,
+    onAumentar: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Límite de intentos: $limiteActual",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onDisminuir,
+                enabled = limiteActual > 1
+            ) {
+                Text("−")
+            }
+
+            OutlinedButton(
+                onClick = onAumentar,
+                enabled = limiteActual < 10
+            ) {
+                Text("+")
+            }
+        }
     }
 }

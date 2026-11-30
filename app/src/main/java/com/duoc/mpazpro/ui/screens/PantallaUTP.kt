@@ -108,6 +108,26 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         "Deshabilitado"
     )
 
+    // Sembrar automáticamente las asignaturas del material inicial en Room si no existen
+    LaunchedEffect(asignaturas) {
+        if (asignaturas.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                asignaturas.forEach { asigBase ->
+                    val existente = asignaturaDao.obtenerPorNombre(asigBase.nombre)
+                    if (existente == null) {
+                        asignaturaDao.insertar(
+                            Asignatura(
+                                nombre = asigBase.nombre,
+                                descripcion = asigBase.descripcion,
+                                publicada = true
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     LaunchedEffect(revisionDao) {
         try {
             withContext(Dispatchers.IO) {
@@ -176,6 +196,38 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
     }
 
+    fun abrirFormularioActividadPara(asigBase: AsignaturaEducativa) {
+        scope.launch {
+            val asigDb = withContext(Dispatchers.IO) {
+                val existente = asignaturaDao.obtenerPorNombre(asigBase.nombre)
+                if (existente != null) {
+                    existente
+                } else {
+                    val nuevoId = asignaturaDao.insertar(
+                        Asignatura(
+                            nombre = asigBase.nombre,
+                            descripcion = asigBase.descripcion,
+                            publicada = true
+                        )
+                    )
+                    Asignatura(
+                        idAsignatura = nuevoId,
+                        nombre = asigBase.nombre,
+                        descripcion = asigBase.descripcion,
+                        publicada = true
+                    )
+                }
+            }
+            asignaturaSeleccionada = asigDb
+            tituloActividad = ""
+            descripcionActividad = ""
+            contenidoActividad = ""
+            preguntasBorrador.clear()
+            preguntasBorrador.add(PreguntaBorrador())
+            mostrarFormularioActividad = true
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -207,8 +259,8 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
             Column(Modifier.padding(16.dp)) {
                 Text("Resumen Pedagógico", fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
-                Text("Asignaturas creadas en sistema: ${asignaturasGuardadas.size}")
-                Text("Asignaturas base: ${asignaturas.size}")
+                Text("Asignaturas en sistema: ${asignaturasGuardadas.size}")
+                Text("Asignaturas material inicial: ${asignaturas.size}")
                 Text("Actividades autorizadas listas para docente: ${revisiones.values.count { it.estado == "Autorizado" }}")
                 Text("Actividades publicadas (Docente / UTP): ${revisiones.values.count { it.estado == "Publicado" }}")
             }
@@ -248,7 +300,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
 
         Text(
-            "Aquí aparecen las asignaturas creadas por UTP y las actividades propuestas por docentes.",
+            "Incluye las asignaturas del material inicial, las creadas por UTP y las actividades propuestas por docentes.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -257,13 +309,16 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
         if (asignaturasGuardadas.isEmpty()) {
             Text(
-                "Todavía no hay asignaturas creadas en la base de datos.",
+                "Cargando asignaturas...",
                 modifier = Modifier.padding(vertical = 8.dp)
             )
         }
 
         asignaturasGuardadas.forEach { asignatura ->
             val estaSeleccionada = asignaturaSeleccionada?.idAsignatura == asignatura.idAsignatura
+            val esDelMaterialInicial = asignaturas.any {
+                it.nombre.equals(asignatura.nombre, ignoreCase = true)
+            }
 
             Card(
                 modifier = Modifier
@@ -325,11 +380,13 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                 Text("＋ Crear actividad")
                             }
 
-                            OutlinedButton(
-                                onClick = { confirmacion = true },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Eliminar asignatura")
+                            if (!esDelMaterialInicial) {
+                                OutlinedButton(
+                                    onClick = { confirmacion = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Eliminar asignatura")
+                                }
                             }
                         }
 
@@ -337,7 +394,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
 
                         if (unidadesGuardadas.isEmpty()) {
                             Text(
-                                "Esta asignatura aún no tiene actividades registradas.",
+                                "Esta asignatura aún no tiene actividades adicionales registradas.",
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(vertical = 4.dp)
                             )
@@ -517,7 +574,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
         )
 
         Text(
-            "Autoriza las actividades base para el docente o publícalas directamente para los estudiantes.",
+            "Autoriza las actividades base para el docente, publícalas o agrega nuevas actividades directamente en la asignatura.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -551,10 +608,11 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                 val clave = "${asignatura.nombre}::${unidad.titulo}"
                 filtro == "Todos" || revisionActual(clave, asignatura.nombre, unidad.titulo).estado == filtro
             }
-            asignatura.nombre to actividadesFiltradas
+            asignatura to actividadesFiltradas
         }.filter { it.second.isNotEmpty() }
 
-        asignaturasAgrupadas.forEach { (nombreAsig, actividades) ->
+        asignaturasAgrupadas.forEach { (asignaturaBase, actividades) ->
+            val nombreAsig = asignaturaBase.nombre
             var desplegado by remember { mutableStateOf(false) }
 
             Card(
@@ -591,6 +649,15 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                     }
 
                     if (desplegado) {
+                        Spacer(Modifier.height(8.dp))
+
+                        OutlinedButton(
+                            onClick = { abrirFormularioActividadPara(asignaturaBase) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("＋ Crear nueva actividad en $nombreAsig")
+                        }
+
                         Spacer(Modifier.height(8.dp))
 
                         actividades.forEach { actividad ->
@@ -758,25 +825,28 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                         scope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
-                                    asignaturaDao.insertar(
-                                        Asignatura(
-                                            nombre = nombreLimpio,
-                                            descripcion = descLimpia,
-                                            publicada = true
-                                        )
-                                    )
-                                    try {
-                                        RetrofitClient.apiService.crearAsignatura(
-                                            AsignaturaDto(
+                                    val existente = asignaturaDao.obtenerPorNombre(nombreLimpio)
+                                    if (existente == null) {
+                                        asignaturaDao.insertar(
+                                            Asignatura(
                                                 nombre = nombreLimpio,
                                                 descripcion = descLimpia,
                                                 publicada = true
                                             )
                                         )
-                                    } catch (_: Exception) {
+                                        try {
+                                            RetrofitClient.apiService.crearAsignatura(
+                                                AsignaturaDto(
+                                                    nombre = nombreLimpio,
+                                                    descripcion = descLimpia,
+                                                    publicada = true
+                                                )
+                                            )
+                                        } catch (_: Exception) {
+                                        }
                                     }
                                 }
-                                aviso = "Asignatura '$nombreLimpio' creada."
+                                aviso = "Asignatura '$nombreLimpio' disponible."
                                 mostrarFormularioAsignatura = false
                             } catch (_: Exception) {
                                 aviso = "No se pudo crear la asignatura."
@@ -895,7 +965,7 @@ fun PantallaUTP(asignaturas: List<AsignaturaEducativa> = emptyList()) {
                                     } catch (_: Exception) {
                                     }
                                 }
-                                aviso = "Actividad '$tituloLimpio' creada y autorizada."
+                                aviso = "Actividad '$tituloLimpio' creada y autorizada en ${asigActual.nombre}."
                                 mostrarFormularioActividad = false
                             } catch (_: Exception) {
                                 aviso = "No se pudo guardar la actividad."
