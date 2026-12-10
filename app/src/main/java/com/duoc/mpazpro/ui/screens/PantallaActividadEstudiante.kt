@@ -266,7 +266,6 @@ fun PantallaActividadEstudiante(
                 revisionDao.obtenerTodas().forEach { revision ->
                     revisionesUtp[revision.clave] = revision
                 }
-                // Sincroniza calificaciones pendientes cuando vuelve la red
                 if (!sinConexion) {
                     val pendientes = calificacionDao.obtenerPendientes()
                     pendientes.forEach { p ->
@@ -334,7 +333,6 @@ fun PantallaActividadEstudiante(
                             calificacionDao.marcarSincronizada(idLocal)
                         }
                     } catch (_: Exception) {
-                        // Queda guardado localmente en Room con sincronizado = false
                     }
                 }
             },
@@ -387,19 +385,7 @@ fun PantallaActividadEstudiante(
                         titulo = u.titulo,
                         descripcion = u.descripcion.ifBlank { "Explora esta lección preparada por tu profesor." },
                         contenido = u.contenido,
-                        preguntas = preguntasReales.ifEmpty {
-                            listOf(
-                                PreguntaEducativa(
-                                    enunciado = "¿Leíste y comprendiste el tema '${u.titulo}'?",
-                                    opciones = listOf(
-                                        "¡Sí, lo entendí muy bien!",
-                                        "Quiero repasarlo un poco más"
-                                    ),
-                                    indiceCorrecto = 0,
-                                    explicacion = "¡Excelente trabajo! Tu participación quedó registrada."
-                                )
-                            )
-                        }
+                        preguntas = preguntasReales
                     )
                 }
                 if (publicadasDb.isNotEmpty()) {
@@ -700,6 +686,8 @@ fun PantallaActividadEstudiante(
                                     val claveUnidad = "${asignatura.nombre}::${unidad.titulo}"
                                     val yaDescargada = clavesDescargadas.containsKey(claveUnidad)
                                     val yaCompletada = clavesCompletadas.contains(claveUnidad)
+                                    val tieneContenido = unidad.contenido.isNotBlank()
+                                    val tienePreguntas = unidad.preguntas.isNotEmpty()
 
                                     Card(
                                         modifier = Modifier
@@ -733,6 +721,20 @@ fun PantallaActividadEstudiante(
                                             Spacer(Modifier.height(4.dp))
 
                                             Text(
+                                                text = when {
+                                                    tieneContenido && !tienePreguntas -> "Material de lectura"
+                                                    tieneContenido && tienePreguntas -> "Lectura + ${unidad.preguntas.size} pregunta(s)"
+                                                    tienePreguntas -> "Cuestionario (${unidad.preguntas.size} pregunta(s))"
+                                                    else -> unidad.descripcion
+                                                },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = estilo.colorPrincipal
+                                            )
+
+                                            Spacer(Modifier.height(4.dp))
+
+                                            Text(
                                                 text = unidad.descripcion,
                                                 fontSize = 14.sp,
                                                 color = Color(0xFF455A64)
@@ -750,10 +752,21 @@ fun PantallaActividadEstudiante(
                                                     containerColor = estilo.colorPrincipal
                                                 )
                                             ) {
-                                                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                                Icon(
+                                                    imageVector = if (tieneContenido && !tienePreguntas) {
+                                                        Icons.AutoMirrored.Filled.MenuBook
+                                                    } else {
+                                                        Icons.Filled.PlayArrow
+                                                    },
+                                                    contentDescription = null
+                                                )
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (yaCompletada) "Repetir actividad" else "¡Jugar y aprender!",
+                                                    text = when {
+                                                        tieneContenido && !tienePreguntas -> if (yaCompletada) "Ver contenido nuevamente" else "Ver contenido"
+                                                        yaCompletada -> "Repetir actividad"
+                                                        else -> "¡Jugar y aprender!"
+                                                    },
                                                     fontSize = 15.sp,
                                                     fontWeight = FontWeight.Bold
                                                 )
@@ -797,7 +810,7 @@ fun PantallaActividadEstudiante(
 }
 
 // -------------------------------------------------------------------
-// VISTA DETALLE DE ACTIVIDAD CON CALIFICACIÓN AUTOMÁTICA Y REGISTRO
+// VISTA DETALLE: LECTURA DE CONTENIDO Y/O CUESTIONARIO
 // -------------------------------------------------------------------
 @Composable
 private fun VistaDetalleActividadInfantil(
@@ -811,8 +824,24 @@ private fun VistaDetalleActividadInfantil(
     val estilo = obtenerEstiloAsignatura(nombreAsignatura)
     val claveUnidad = "$nombreAsignatura::${unidad.titulo}"
 
-    val respuestasSeleccionadas = remember { mutableStateMapOf<Int, Int>() }
-    var evaluado by remember { mutableStateOf(false) }
+    val tieneContenido = unidad.contenido.isNotBlank()
+    val tienePreguntas = unidad.preguntas.isNotEmpty()
+
+    var mostrandoCuestionario by remember(unidad) {
+        mutableStateOf(!tieneContenido && tienePreguntas)
+    }
+    var vistoAutomaticamente by remember(unidad) { mutableStateOf(false) }
+
+    // Marca automáticamente como visto al abrir una unidad de solo contenido
+    LaunchedEffect(unidad, tieneContenido, tienePreguntas) {
+        if (tieneContenido && !tienePreguntas) {
+            vistoAutomaticamente = true
+            onActividadCompletada(claveUnidad)
+        }
+    }
+
+    val respuestasSeleccionadas = remember(unidad) { mutableStateMapOf<Int, Int>() }
+    var evaluado by remember(unidad) { mutableStateOf(false) }
 
     val totalPreguntas = unidad.preguntas.size
     val todasRespondidas = respuestasSeleccionadas.size == totalPreguntas && totalPreguntas > 0
@@ -845,199 +874,274 @@ private fun VistaDetalleActividadInfantil(
                     tint = estilo.colorPrincipal
                 )
             }
-            Text(
-                text = nombreAsignatura,
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = estilo.colorPrincipal
-            )
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = estilo.colorFondoSuave)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Column {
+                Text(
+                    text = nombreAsignatura,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = estilo.colorPrincipal
+                )
                 Text(
                     text = unidad.titulo,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color(0xFF263238)
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
-                if (unidad.contenido.isNotBlank()) {
-                    Text(
-                        text = unidad.contenido,
-                        fontSize = 15.sp,
-                        color = Color(0xFF37474F),
-                        lineHeight = 22.sp
-                    )
-                }
             }
         }
 
-        if (evaluado) {
+        // =========================================================
+        // VISTA SOLO LECTURA DE CONTENIDO EDUCATIVO
+        // =========================================================
+        if (!mostrandoCuestionario && tieneContenido) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (aprobado) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
-                )
+                colors = CardDefaults.cardColors(containerColor = estilo.colorFondoSuave)
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = if (aprobado) "🎉 ¡Misión Superada!" else "💪 ¡Sigue Intentando!",
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (aprobado) Color(0xFF2E7D32) else Color(0xFFC62828)
+                        text = "📖 Contenido de la unidad",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = estilo.colorPrincipal
                     )
+
+                    if (unidad.descripcion.isNotBlank()) {
+                        Text(
+                            text = unidad.descripcion,
+                            fontSize = 14.sp,
+                            color = Color(0xFF455A64)
+                        )
+                    }
+
+                    HorizontalDivider()
+
                     Text(
-                        text = "Nota: $notaFinal",
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
-                        color = if (aprobado) Color(0xFF1B5E20) else Color(0xFFB71C1C)
-                    )
-                    Text(
-                        text = "Acertaste $correctas de $totalPreguntas preguntas",
-                        fontSize = 14.sp,
-                        color = Color(0xFF455A64)
+                        text = unidad.contenido,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        color = Color(0xFF263238)
                     )
                 }
             }
+
+            if (tienePreguntas) {
+                Button(
+                    onClick = { mostrandoCuestionario = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
+                ) {
+                    Text("Ir al cuestionario (${unidad.preguntas.size} preguntas)")
+                }
+            } else if (vistoAutomaticamente) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF2E7D32)
+                        )
+                        Text(
+                            text = "¡Listo, $nombreEstudiante! Este contenido quedó marcado como visto.",
+                            color = Color(0xFF2E7D32),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onVolver,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Volver a asignaturas")
+            }
+            return
         }
 
-        unidad.preguntas.forEachIndexed { idxPregunta, pregunta ->
-            val seleccionActual = respuestasSeleccionadas[idxPregunta]
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+        // =========================================================
+        // VISTA DE CUESTIONARIO CON CALIFICACIÓN AUTOMÁTICA
+        // =========================================================
+        if (tienePreguntas) {
+            if (tieneContenido) {
+                OutlinedButton(
+                    onClick = { mostrandoCuestionario = false },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text(
-                        text = "${idxPregunta + 1}. ${pregunta.enunciado}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color(0xFF263238)
-                    )
+                    Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Volver a leer el contenido")
+                }
+            }
 
-                    pregunta.opciones.forEachIndexed { idxOpcion, textoOpcion ->
-                        val estaSeleccionada = seleccionActual == idxOpcion
-                        val esLaCorrecta = idxOpcion == pregunta.indiceCorrecto
+            unidad.preguntas.forEachIndexed { idxPregunta, pregunta ->
+                val seleccionada = respuestasSeleccionadas[idxPregunta]
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Pregunta ${idxPregunta + 1}: ${pregunta.enunciado}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = Color(0xFF263238)
+                        )
 
-                        val colorFondo = when {
-                            !evaluado && estaSeleccionada -> estilo.colorPrincipal.copy(alpha = 0.16f)
-                            evaluado && esLaCorrecta -> Color(0xFFC8E6C9)
-                            evaluado && estaSeleccionada && !esLaCorrecta -> Color(0xFFFFCDD2)
-                            else -> Color(0xFFF5F5F5)
-                        }
+                        pregunta.opciones.forEachIndexed { idxOpcion, textoOpcion ->
+                            val esElegida = seleccionada == idxOpcion
+                            val esCorrecta = idxOpcion == pregunta.indiceCorrecto
+                            val fondoOpcion = when {
+                                evaluado && esCorrecta -> Color(0xFFC8E6C9)
+                                evaluado && esElegida && !esCorrecta -> Color(0xFFFFCDD2)
+                                esElegida -> estilo.colorPrincipal.copy(alpha = 0.16f)
+                                else -> Color(0xFFF5F7FA)
+                            }
 
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = !evaluado) {
-                                    respuestasSeleccionadas[idxPregunta] = idxOpcion
-                                },
-                            color = colorFondo
-                        ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(fondoOpcion)
+                                    .clickable(enabled = !evaluado) {
+                                        respuestasSeleccionadas[idxPregunta] = idxOpcion
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RadioButton(
-                                    selected = estaSeleccionada,
-                                    onClick = null
+                                    selected = esElegida,
+                                    onClick = if (!evaluado) {
+                                        { respuestasSeleccionadas[idxPregunta] = idxOpcion }
+                                    } else null
                                 )
                                 Text(
                                     text = textoOpcion,
-                                    fontSize = 15.sp,
-                                    color = Color(0xFF263238),
+                                    fontSize = 14.sp,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
                         }
-                    }
 
-                    if (evaluado && pregunta.explicacion.isNotBlank()) {
-                        Text(
-                            text = "💡 ${pregunta.explicacion}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFF37474F),
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
+                        if (evaluado && pregunta.explicacion.isNotBlank()) {
+                            Text(
+                                text = "💡 ${pregunta.explicacion}",
+                                fontSize = 12.sp,
+                                color = Color(0xFF455A64)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (!evaluado) {
-            Button(
-                onClick = {
-                    evaluado = true
-                    if (aprobado) {
+            if (!evaluado) {
+                Button(
+                    onClick = {
+                        evaluado = true
                         onActividadCompletada(claveUnidad)
-                    }
-                    val fechaActual = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
-                        .format(Date())
-                    onGuardarCalificacion(
-                        CalificacionUnidad(
-                            estudianteNombre = nombreEstudiante,
-                            asignatura = nombreAsignatura,
-                            unidadTitulo = unidad.titulo,
-                            correctas = correctas,
-                            totalPreguntas = totalPreguntas,
-                            nota = notaFinal,
-                            aprobado = aprobado,
-                            fecha = fechaActual
+                        val fechaHoy = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                            .format(Date())
+                        onGuardarCalificacion(
+                            CalificacionUnidad(
+                                estudianteNombre = nombreEstudiante,
+                                asignatura = nombreAsignatura,
+                                unidadTitulo = unidad.titulo,
+                                correctas = correctas,
+                                totalPreguntas = totalPreguntas,
+                                nota = notaFinal,
+                                aprobado = aprobado,
+                                fecha = fechaHoy,
+                                sincronizado = false
+                            )
                         )
-                    )
-                },
-                enabled = todasRespondidas,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
-            ) {
-                Text(
-                    text = if (todasRespondidas) {
-                        "Revisar mis respuestas"
-                    } else {
-                        "Responde todas (${respuestasSeleccionadas.size}/$totalPreguntas)"
                     },
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                    enabled = todasRespondidas,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
+                ) {
+                    Text(
+                        if (todasRespondidas) {
+                            "Enviar y ver mi nota"
+                        } else {
+                            "Responde todas las preguntas (${respuestasSeleccionadas.size}/$totalPreguntas)"
+                        }
+                    )
+                }
+            } else {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (aprobado) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Nota: ${String.format(Locale.US, "%.1f", notaFinal)}",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (aprobado) Color(0xFF2E7D32) else Color(0xFFC62828)
+                        )
+                        Text(
+                            text = "Correctas: $correctas de $totalPreguntas • ${if (aprobado) "Aprobado" else "Por reforzar"}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Button(
+                            onClick = onVolver,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = estilo.colorPrincipal)
+                        ) {
+                            Text("Volver a asignaturas")
+                        }
+                    }
+                }
             }
         } else {
-            OutlinedButton(
-                onClick = {
-                    respuestasSeleccionadas.clear()
-                    evaluado = false
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(16.dp)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1))
             ) {
-                Text("Volver a intentar", fontWeight = FontWeight.Bold)
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Esta unidad aún no tiene contenido ni preguntas cargadas.",
+                        fontWeight = FontWeight.Medium
+                    )
+                    OutlinedButton(
+                        onClick = onVolver,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Volver")
+                    }
+                }
             }
         }
     }

@@ -93,7 +93,7 @@ fun PantallaDocente(
     var cargando by remember { mutableStateOf(true) }
     var aviso by remember { mutableStateOf("") }
 
-    var actividadAEliminar by remember { mutableStateOf<Pair<String, Unidad>?>(null) }
+    var unidadAEliminar by remember { mutableStateOf<Pair<String, Unidad>?>(null) }
 
     val nombresAsignaturasDisponibles = remember(asignaturas, asignaturasGuardadas) {
         val setNombres = linkedSetOf<String>()
@@ -105,11 +105,20 @@ fun PantallaDocente(
         setNombres.toList()
     }
 
-    var mostrarFormularioActividad by remember { mutableStateOf(false) }
+    // Estados para crear unidad (Paso 1)
+    var mostrarFormularioUnidad by remember { mutableStateOf(false) }
     var nombreAsignaturaDestino by remember { mutableStateOf("") }
-    var tituloNuevaActividad by remember { mutableStateOf("") }
-    var descripcionNuevaActividad by remember { mutableStateOf("") }
-    var contenidoNuevaActividad by remember { mutableStateOf("") }
+    var tituloNuevaUnidad by remember { mutableStateOf("") }
+    var descripcionNuevaUnidad by remember { mutableStateOf("") }
+
+    // Estados para subir/editar CONTENIDO (Paso 2A)
+    var unidadEditandoContenido by remember { mutableStateOf<Unidad?>(null) }
+    var nombreAsignaturaContenido by remember { mutableStateOf("") }
+    var contenidoEditado by remember { mutableStateOf("") }
+
+    // Estados para subir/editar CUESTIONARIO (Paso 2B)
+    var unidadEditandoCuestionario by remember { mutableStateOf<Unidad?>(null) }
+    var nombreAsignaturaCuestionario by remember { mutableStateOf("") }
     val preguntasBorrador = remember { mutableStateListOf(PreguntaBorrador()) }
 
     LaunchedEffect(configuracionDao, revisionDao) {
@@ -152,7 +161,7 @@ fun PantallaDocente(
     fun actualizarLimiteIntentos(
         clave: String,
         configActual: ConfiguracionDocente,
-        tituloActividad: String,
+        tituloUnidad: String,
         nuevoLimite: Int
     ) {
         val ajustado = nuevoLimite.coerceIn(1, 10)
@@ -163,7 +172,7 @@ fun PantallaDocente(
                 withContext(Dispatchers.IO) {
                     configuracionDao.guardar(nuevaCfg)
                 }
-                aviso = "Intentos actualizados a $ajustado en '$tituloActividad'."
+                aviso = "Intentos actualizados a $ajustado en '$tituloUnidad'."
             } catch (_: Exception) {
                 aviso = "No se pudo actualizar el límite de intentos."
             }
@@ -207,13 +216,40 @@ fun PantallaDocente(
                     revisionDao.guardar(actualizada)
                 }
                 aviso = if (nuevoEstado == "Publicado") {
-                    "Actividad publicada para los estudiantes: $titulo"
+                    "Unidad publicada para los estudiantes: $titulo"
                 } else {
                     "Publicación retirada: $titulo"
                 }
             } catch (_: Exception) {
                 aviso = "No se pudo actualizar el estado de publicación."
             }
+        }
+    }
+
+    fun abrirSubirContenido(unidad: Unidad, nombreAsig: String) {
+        unidadEditandoContenido = unidad
+        nombreAsignaturaContenido = nombreAsig
+        contenidoEditado = unidad.contenido
+    }
+
+    fun abrirSubirCuestionario(unidad: Unidad, nombreAsig: String) {
+        unidadEditandoCuestionario = unidad
+        nombreAsignaturaCuestionario = nombreAsig
+        preguntasBorrador.clear()
+        val existentes = ConversorPreguntasJson.desdeJson(unidad.preguntasJson)
+        if (existentes.isNotEmpty()) {
+            existentes.forEach { p ->
+                preguntasBorrador.add(
+                    PreguntaBorrador(
+                        enunciado = p.enunciado,
+                        opciones = p.opciones,
+                        indiceCorrecto = p.indiceCorrecto,
+                        explicacion = p.explicacion
+                    )
+                )
+            }
+        } else {
+            preguntasBorrador.add(PreguntaBorrador())
         }
     }
 
@@ -231,23 +267,20 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Crea nuevas actividades con preguntas de alternativas y publica el material autorizado.",
+            text = "Crea unidades, sube su contenido y cuestionario por separado y publica el material autorizado por UTP.",
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Button(
             onClick = {
                 nombreAsignaturaDestino = nombresAsignaturasDisponibles.first()
-                tituloNuevaActividad = ""
-                descripcionNuevaActividad = ""
-                contenidoNuevaActividad = ""
-                preguntasBorrador.clear()
-                preguntasBorrador.add(PreguntaBorrador())
-                mostrarFormularioActividad = true
+                tituloNuevaUnidad = ""
+                descripcionNuevaUnidad = ""
+                mostrarFormularioUnidad = true
             },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("＋ Crear nueva actividad")
+            Text("＋ Crear nueva unidad")
         }
 
         if (cargando) {
@@ -273,18 +306,18 @@ fun PantallaDocente(
         )
 
         Text(
-            text = "Solo aparecen las actividades aprobadas por UTP. Puedes configurar intentos, publicarlas o retirarlas.",
+            text = "Solo aparecen las unidades aprobadas por UTP. Puedes configurar intentos, publicarlas o retirarlas.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         val asignaturasAutorizadas = asignaturas.map { asignatura ->
-            val actividadesAutorizadas = asignatura.unidades.filter { unidad ->
+            val unidadesAutorizadas = asignatura.unidades.filter { unidad ->
                 val clave = "${asignatura.nombre}::${unidad.titulo}"
                 val estado = revisionesUtp[clave]?.estado ?: "En revisión"
                 estado == "Autorizado" || estado == "Publicado"
             }
-            asignatura.nombre to actividadesAutorizadas
+            asignatura.nombre to unidadesAutorizadas
         }.filter { it.second.isNotEmpty() }
 
         if (asignaturasAutorizadas.isEmpty()) {
@@ -295,13 +328,13 @@ fun PantallaDocente(
                 )
             ) {
                 Text(
-                    text = "Aún no hay actividades del material inicial autorizadas por UTP.",
+                    text = "Aún no hay unidades del material inicial autorizadas por UTP.",
                     modifier = Modifier.padding(14.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
-            asignaturasAutorizadas.forEach { (nombreAsignatura, actividades) ->
+            asignaturasAutorizadas.forEach { (nombreAsignatura, unidadesBase) ->
                 var desplegado by remember { mutableStateOf(false) }
 
                 Card(
@@ -324,28 +357,28 @@ fun PantallaDocente(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "${actividades.size} actividad(es) autorizada(s)",
+                                    text = "${unidadesBase.size} unidad(es) autorizada(s)",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
                             TextButton(onClick = { desplegado = !desplegado }) {
-                                Text(if (desplegado) "▲ Ocultar" else "▼ Ver actividades")
+                                Text(if (desplegado) "▲ Ocultar" else "▼ Ver unidades")
                             }
                         }
 
                         if (desplegado) {
                             Spacer(Modifier.height(8.dp))
 
-                            actividades.forEach { actividad ->
-                                val clave = "$nombreAsignatura::${actividad.titulo}"
+                            unidadesBase.forEach { unidad ->
+                                val clave = "$nombreAsignatura::${unidad.titulo}"
                                 val config = obtenerConfiguracion(
                                     clave = clave,
                                     asignatura = nombreAsignatura,
-                                    titulo = actividad.titulo
+                                    titulo = unidad.titulo
                                 )
-                                val revision = obtenerRevision(clave, nombreAsignatura, actividad.titulo)
+                                val revision = obtenerRevision(clave, nombreAsignatura, unidad.titulo)
                                 val esPublicado = revision.estado == "Publicado"
 
                                 Card(
@@ -358,13 +391,13 @@ fun PantallaDocente(
                                 ) {
                                     Column(Modifier.padding(12.dp)) {
                                         Text(
-                                            text = actividad.titulo,
+                                            text = unidad.titulo,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 16.sp
                                         )
-                                        Text(actividad.descripcion, fontSize = 13.sp)
+                                        Text(unidad.descripcion, fontSize = 13.sp)
                                         Spacer(Modifier.height(4.dp))
-                                        Text("Preguntas: ${actividad.preguntas.size}", fontSize = 12.sp)
+                                        Text("Preguntas: ${unidad.preguntas.size}", fontSize = 12.sp)
                                         Text(
                                             text = "Estado: ${revision.estado}",
                                             fontWeight = FontWeight.Bold,
@@ -393,7 +426,7 @@ fun PantallaDocente(
                                                 actualizarLimiteIntentos(
                                                     clave = clave,
                                                     configActual = config,
-                                                    tituloActividad = actividad.titulo,
+                                                    tituloUnidad = unidad.titulo,
                                                     nuevoLimite = config.limiteIntentos - 1
                                                 )
                                             },
@@ -401,7 +434,7 @@ fun PantallaDocente(
                                                 actualizarLimiteIntentos(
                                                     clave = clave,
                                                     configActual = config,
-                                                    tituloActividad = actividad.titulo,
+                                                    tituloUnidad = unidad.titulo,
                                                     nuevoLimite = config.limiteIntentos + 1
                                                 )
                                             }
@@ -415,7 +448,7 @@ fun PantallaDocente(
                                                     cambiarEstadoPublicacion(
                                                         clave = clave,
                                                         asignatura = nombreAsignatura,
-                                                        titulo = actividad.titulo,
+                                                        titulo = unidad.titulo,
                                                         nuevoEstado = "Autorizado",
                                                         detalleHistorial = "Publicación retirada por docente"
                                                     )
@@ -430,9 +463,9 @@ fun PantallaDocente(
                                                     cambiarEstadoPublicacion(
                                                         clave = clave,
                                                         asignatura = nombreAsignatura,
-                                                        titulo = actividad.titulo,
+                                                        titulo = unidad.titulo,
                                                         nuevoEstado = "Publicado",
-                                                        detalleHistorial = "Actividad publicada por docente"
+                                                        detalleHistorial = "Unidad publicada por docente"
                                                     )
                                                 },
                                                 modifier = Modifier.fillMaxWidth()
@@ -454,16 +487,16 @@ fun PantallaDocente(
         Spacer(Modifier.height(8.dp))
 
         // =========================================================
-        // SECCIÓN 2: ACTIVIDADES CREADAS Y EN REVISIÓN
+        // SECCIÓN 2: UNIDADES CREADAS Y EN REVISIÓN
         // =========================================================
         Text(
-            text = "Actividades creadas y en revisión",
+            text = "Unidades creadas y en revisión",
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold
         )
 
         Text(
-            text = "Despliega cada asignatura para gestionar publicación, límite de intentos o eliminar actividades.",
+            text = "Despliega cada asignatura para subir contenido o cuestionario a una unidad, configurar intentos o publicarla.",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -476,14 +509,14 @@ fun PantallaDocente(
                 )
             ) {
                 Text(
-                    text = "Aún no hay actividades creadas. Usa el botón '＋ Crear nueva actividad' de arriba.",
+                    text = "Aún no hay unidades creadas. Usa el botón '＋ Crear nueva unidad' de arriba.",
                     modifier = Modifier.padding(14.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
             asignaturasGuardadas.forEach { asignatura ->
-                val actividadesAsig by unidadDao
+                val unidadesAsig by unidadDao
                     .obtenerPorAsignatura(asignatura.idAsignatura)
                     .collectAsState(initial = emptyList())
 
@@ -509,30 +542,30 @@ fun PantallaDocente(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "${actividadesAsig.size} actividad(es) creada(s)",
+                                    text = "${unidadesAsig.size} unidad(es) creada(s)",
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
                             TextButton(onClick = { desplegado = !desplegado }) {
-                                Text(if (desplegado) "▲ Ocultar" else "▼ Ver actividades")
+                                Text(if (desplegado) "▲ Ocultar" else "▼ Ver unidades")
                             }
                         }
 
                         if (desplegado) {
                             Spacer(Modifier.height(8.dp))
 
-                            if (actividadesAsig.isEmpty()) {
+                            if (unidadesAsig.isEmpty()) {
                                 Text(
-                                    text = "Esta asignatura todavía no tiene actividades registradas.",
+                                    text = "Esta asignatura todavía no tiene unidades registradas.",
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 4.dp)
                                 )
                             }
 
-                            actividadesAsig.forEach { unidad ->
+                            unidadesAsig.forEach { unidad ->
                                 val clave = "${asignatura.nombre}::${unidad.titulo}"
                                 val config = obtenerConfiguracion(
                                     clave = clave,
@@ -547,6 +580,8 @@ fun PantallaDocente(
                                 val estaAutorizada = revision.estado == "Autorizado" || revision.estado == "Publicado"
                                 val estaPublicada = revision.estado == "Publicado"
                                 val cantidadPreguntas = ConversorPreguntasJson.desdeJson(unidad.preguntasJson).size
+                                val tieneContenido = unidad.contenido.isNotBlank()
+                                val tieneCuestionario = cantidadPreguntas > 0
 
                                 Card(
                                     modifier = Modifier
@@ -569,7 +604,16 @@ fun PantallaDocente(
 
                                         Spacer(Modifier.height(4.dp))
 
-                                        Text("Preguntas: $cantidadPreguntas", fontSize = 12.sp)
+                                        Text(
+                                            text = "Contenido: ${if (tieneContenido) "Cargado" else "Pendiente"} • Cuestionario: ${if (tieneCuestionario) "$cantidadPreguntas pregunta(s)" else "Pendiente"}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (tieneContenido && tieneCuestionario) {
+                                                MaterialTheme.colorScheme.secondary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
 
                                         Text(
                                             text = "Estado: ${revision.estado}",
@@ -590,6 +634,36 @@ fun PantallaDocente(
                                         }
 
                                         Spacer(Modifier.height(8.dp))
+
+                                        OutlinedButton(
+                                            onClick = { abrirSubirContenido(unidad, asignatura.nombre) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (tieneContenido) {
+                                                    "✎ Editar contenido"
+                                                } else {
+                                                    "＋ Subir contenido"
+                                                }
+                                            )
+                                        }
+
+                                        Spacer(Modifier.height(4.dp))
+
+                                        OutlinedButton(
+                                            onClick = { abrirSubirCuestionario(unidad, asignatura.nombre) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (tieneCuestionario) {
+                                                    "✎ Editar cuestionario ($cantidadPreguntas)"
+                                                } else {
+                                                    "＋ Subir cuestionario"
+                                                }
+                                            )
+                                        }
+
+                                        Spacer(Modifier.height(8.dp))
                                         HorizontalDivider()
                                         Spacer(Modifier.height(8.dp))
 
@@ -599,7 +673,7 @@ fun PantallaDocente(
                                                 actualizarLimiteIntentos(
                                                     clave = clave,
                                                     configActual = config,
-                                                    tituloActividad = unidad.titulo,
+                                                    tituloUnidad = unidad.titulo,
                                                     nuevoLimite = config.limiteIntentos - 1
                                                 )
                                             },
@@ -607,7 +681,7 @@ fun PantallaDocente(
                                                 actualizarLimiteIntentos(
                                                     clave = clave,
                                                     configActual = config,
-                                                    tituloActividad = unidad.titulo,
+                                                    tituloUnidad = unidad.titulo,
                                                     nuevoLimite = config.limiteIntentos + 1
                                                 )
                                             }
@@ -639,7 +713,7 @@ fun PantallaDocente(
                                                             asignatura = asignatura.nombre,
                                                             titulo = unidad.titulo,
                                                             nuevoEstado = "Publicado",
-                                                            detalleHistorial = "Actividad publicada por docente"
+                                                            detalleHistorial = "Unidad publicada por docente"
                                                         )
                                                     },
                                                     modifier = Modifier.fillMaxWidth()
@@ -652,12 +726,12 @@ fun PantallaDocente(
 
                                         OutlinedButton(
                                             onClick = {
-                                                actividadAEliminar = asignatura.nombre to unidad
+                                                unidadAEliminar = asignatura.nombre to unidad
                                             },
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Text(
-                                                text = "Eliminar actividad",
+                                                text = "Eliminar unidad",
                                                 color = MaterialTheme.colorScheme.error
                                             )
                                         }
@@ -789,64 +863,17 @@ fun PantallaDocente(
     }
 
     // =========================================================
-    // DIÁLOGO: CONFIRMAR ELIMINACIÓN DE ACTIVIDAD
+    // DIÁLOGO 1: CREAR NUEVA UNIDAD (SOLO ESTRUCTURA INICIAL)
     // =========================================================
-    val pendienteEliminar = actividadAEliminar
-    if (pendienteEliminar != null) {
-        val (nombreAsigEliminar, unidadEliminar) = pendienteEliminar
+    if (mostrarFormularioUnidad) {
         AlertDialog(
-            onDismissRequest = { actividadAEliminar = null },
-            title = { Text("Eliminar actividad") },
-            text = {
-                Text("¿Seguro que deseas eliminar la actividad '${unidadEliminar.titulo}' de $nombreAsigEliminar?")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    unidadDao.eliminar(unidadEliminar)
-                                }
-                                val clave = "$nombreAsigEliminar::${unidadEliminar.titulo}"
-                                revisionesUtp.remove(clave)
-                                configuraciones.remove(clave)
-                                aviso = "Actividad '${unidadEliminar.titulo}' eliminada."
-                            } catch (_: Exception) {
-                                aviso = "No se pudo eliminar la actividad."
-                            } finally {
-                                actividadAEliminar = null
-                            }
-                        }
-                    }
-                ) {
-                    Text("Eliminar")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { actividadAEliminar = null }) {
-                    Text("Cancelar")
-                }
-            }
-        )
-    }
-
-    // =========================================================
-    // DIÁLOGO: CREAR ACTIVIDAD CON CUESTIONARIO DE ALTERNATIVAS
-    // =========================================================
-    if (mostrarFormularioActividad) {
-        val hayPreguntasValidas = preguntasBorrador.any { p ->
-            p.enunciado.isNotBlank() && p.opciones.count { it.isNotBlank() } >= 2
-        }
-
-        AlertDialog(
-            onDismissRequest = { mostrarFormularioActividad = false },
-            title = { Text("Nueva actividad") },
+            onDismissRequest = { mostrarFormularioUnidad = false },
+            title = { Text("Nueva unidad") },
             text = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp)
+                        .heightIn(max = 420.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -868,42 +895,29 @@ fun PantallaDocente(
                     }
 
                     OutlinedTextField(
-                        value = tituloNuevaActividad,
-                        onValueChange = { tituloNuevaActividad = it },
-                        label = { Text("Título de la actividad *") },
+                        value = tituloNuevaUnidad,
+                        onValueChange = { tituloNuevaUnidad = it },
+                        label = { Text("Título de la unidad *") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
 
                     OutlinedTextField(
-                        value = descripcionNuevaActividad,
-                        onValueChange = { descripcionNuevaActividad = it },
+                        value = descripcionNuevaUnidad,
+                        onValueChange = { descripcionNuevaUnidad = it },
                         label = { Text("Descripción breve") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = contenidoNuevaActividad,
-                        onValueChange = { contenidoNuevaActividad = it },
-                        label = { Text("Contenido educativo") },
                         modifier = Modifier.fillMaxWidth(),
-                        minLines = 3
+                        minLines = 2
                     )
-
-                    HorizontalDivider()
-
-                    ConstructorCuestionarioAlternativas(preguntas = preguntasBorrador)
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = tituloNuevaActividad.isNotBlank() && hayPreguntasValidas,
+                    enabled = tituloNuevaUnidad.isNotBlank(),
                     onClick = {
-                        val tituloLimpio = tituloNuevaActividad.trim()
-                        val descLimpia = descripcionNuevaActividad.trim()
-                        val contLimpio = contenidoNuevaActividad.trim()
+                        val tituloLimpio = tituloNuevaUnidad.trim()
+                        val descLimpia = descripcionNuevaUnidad.trim()
                         val asigNombre = nombreAsignaturaDestino.ifBlank { "General" }
-                        val jsonPreguntas = ConversorPreguntasJson.aJson(preguntasBorrador)
 
                         scope.launch {
                             try {
@@ -929,8 +943,8 @@ fun PantallaDocente(
                                             idAsignatura = idAsig,
                                             titulo = tituloLimpio,
                                             descripcion = descLimpia,
-                                            contenido = contLimpio,
-                                            preguntasJson = jsonPreguntas,
+                                            contenido = "",
+                                            preguntasJson = "[]",
                                             publicada = false
                                         )
                                     )
@@ -944,7 +958,7 @@ fun PantallaDocente(
                                         unidadTitulo = tituloLimpio,
                                         estado = "En revisión",
                                         observacion = "",
-                                        historial = "$fecha — Actividad creada por docente con cuestionario"
+                                        historial = "$fecha — Unidad creada por docente"
                                     )
                                     revisionDao.guardar(rev)
                                     revisionesUtp[clave] = rev
@@ -956,27 +970,204 @@ fun PantallaDocente(
                                                 asignaturaNombre = asigNombre,
                                                 titulo = tituloLimpio,
                                                 descripcion = descLimpia,
-                                                contenido = contLimpio,
-                                                preguntasJson = jsonPreguntas,
+                                                contenido = "",
+                                                preguntasJson = "[]",
                                                 estado = "En revisión"
                                             )
                                         )
                                     } catch (_: Exception) {
                                     }
                                 }
-                                aviso = "Actividad '$tituloLimpio' creada y enviada a revisión UTP."
-                                mostrarFormularioActividad = false
+                                aviso = "Unidad '$tituloLimpio' creada. Ya puedes subir su contenido o cuestionario."
+                                mostrarFormularioUnidad = false
                             } catch (_: Exception) {
-                                aviso = "No se pudo guardar la actividad."
+                                aviso = "No se pudo guardar la unidad."
                             }
                         }
                     }
                 ) {
-                    Text("Guardar actividad")
+                    Text("Crear unidad")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { mostrarFormularioActividad = false }) {
+                TextButton(onClick = { mostrarFormularioUnidad = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // =========================================================
+    // DIÁLOGO 2A: SUBIR / EDITAR CONTENIDO EDUCATIVO
+    // =========================================================
+    val unidadSubiendoContenido = unidadEditandoContenido
+    if (unidadSubiendoContenido != null) {
+        AlertDialog(
+            onDismissRequest = { unidadEditandoContenido = null },
+            title = { Text("Contenido: ${unidadSubiendoContenido.titulo}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = contenidoEditado,
+                        onValueChange = { contenidoEditado = it },
+                        label = { Text("Contenido educativo de la unidad") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 5
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val contLimpio = contenidoEditado.trim()
+                        val actualizada = unidadSubiendoContenido.copy(contenido = contLimpio)
+
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    unidadDao.actualizar(actualizada)
+
+                                    try {
+                                        RetrofitClient.apiService.crearUnidad(
+                                            UnidadDto(
+                                                idAsignatura = actualizada.idAsignatura,
+                                                asignaturaNombre = nombreAsignaturaContenido,
+                                                titulo = actualizada.titulo,
+                                                descripcion = actualizada.descripcion,
+                                                contenido = contLimpio,
+                                                preguntasJson = actualizada.preguntasJson,
+                                                estado = revisionesUtp["$nombreAsignaturaContenido::${actualizada.titulo}"]?.estado ?: "En revisión"
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                aviso = "Contenido guardado en '${actualizada.titulo}'."
+                                unidadEditandoContenido = null
+                            } catch (_: Exception) {
+                                aviso = "No se pudo guardar el contenido."
+                            }
+                        }
+                    }
+                ) {
+                    Text("Guardar contenido")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unidadEditandoContenido = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // =========================================================
+    // DIÁLOGO 2B: SUBIR / EDITAR CUESTIONARIO DE ALTERNATIVAS
+    // =========================================================
+    val unidadSubiendoCuestionario = unidadEditandoCuestionario
+    if (unidadSubiendoCuestionario != null) {
+        AlertDialog(
+            onDismissRequest = { unidadEditandoCuestionario = null },
+            title = { Text("Cuestionario: ${unidadSubiendoCuestionario.titulo}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ConstructorCuestionarioAlternativas(preguntas = preguntasBorrador)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val jsonPreguntas = ConversorPreguntasJson.aJson(preguntasBorrador)
+                        val actualizada = unidadSubiendoCuestionario.copy(preguntasJson = jsonPreguntas)
+
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    unidadDao.actualizar(actualizada)
+
+                                    try {
+                                        RetrofitClient.apiService.crearUnidad(
+                                            UnidadDto(
+                                                idAsignatura = actualizada.idAsignatura,
+                                                asignaturaNombre = nombreAsignaturaCuestionario,
+                                                titulo = actualizada.titulo,
+                                                descripcion = actualizada.descripcion,
+                                                contenido = actualizada.contenido,
+                                                preguntasJson = jsonPreguntas,
+                                                estado = revisionesUtp["$nombreAsignaturaCuestionario::${actualizada.titulo}"]?.estado ?: "En revisión"
+                                            )
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                aviso = "Cuestionario guardado en '${actualizada.titulo}'."
+                                unidadEditandoCuestionario = null
+                            } catch (_: Exception) {
+                                aviso = "No se pudo guardar el cuestionario."
+                            }
+                        }
+                    }
+                ) {
+                    Text("Guardar cuestionario")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unidadEditandoCuestionario = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // =========================================================
+    // DIÁLOGO 3: CONFIRMAR ELIMINACIÓN DE UNIDAD
+    // =========================================================
+    val pendienteEliminar = unidadAEliminar
+    if (pendienteEliminar != null) {
+        val (nombreAsigEliminar, unidadEliminar) = pendienteEliminar
+        AlertDialog(
+            onDismissRequest = { unidadAEliminar = null },
+            title = { Text("Eliminar unidad") },
+            text = {
+                Text("¿Seguro que deseas eliminar la unidad '${unidadEliminar.titulo}' de $nombreAsigEliminar?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    unidadDao.eliminar(unidadEliminar)
+                                }
+                                val clave = "$nombreAsigEliminar::${unidadEliminar.titulo}"
+                                revisionesUtp.remove(clave)
+                                configuraciones.remove(clave)
+                                aviso = "Unidad '${unidadEliminar.titulo}' eliminada."
+                            } catch (_: Exception) {
+                                aviso = "No se pudo eliminar la unidad."
+                            } finally {
+                                unidadAEliminar = null
+                            }
+                        }
+                    }
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unidadAEliminar = null }) {
                     Text("Cancelar")
                 }
             }
